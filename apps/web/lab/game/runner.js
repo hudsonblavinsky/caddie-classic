@@ -8,11 +8,10 @@ import { groundPoint, touchedTarget } from "./setup.js";
 export const TRACK_FLOOR = 0.25;
 
 /**
- * What counts as a putt: a ball that was resting inside the tee box rolls out of it, launches at
- * 18 in/s or more (a hand push is slower) and travels at least 6 in. Balls moved anywhere else
- * never count, and if the tee ball is still on its spot the "putt" was another ball (cancelled).
+ * What counts as a putt: a ball that was resting inside the tee box (set up by staff) rolls out of
+ * it and travels at least 6 in. Balls moved anywhere else (fetched, dragged back) never count.
  */
-export const PUTT_RULES = { minRestS: 0.3, minTravel: 6, minLaunchSpeed: 18 };
+export const PUTT_RULES = { minRestS: 0.3, minTravel: 6 };
 
 export class GameRunner {
   /** @param {{calibration:any, hole:any}} setup */

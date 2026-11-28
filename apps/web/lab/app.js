@@ -14,9 +14,6 @@ import { CONCURRENCY, plannedTimes, processVideo } from "./sources/upload.js";
 import { listCameras, WebcamSource } from "./sources/webcam.js";
 import { buildTracks, nearestSampleIndex, summarize } from "./tracker.js";
 import { FrameBuffer } from "./ui/framebuffer.js";
-import { HoleTracker } from "./ui/holetracker.js";
-import { pxToMat } from "./core/index.js";
-import { groundPoint } from "./game/setup.js";
 import { renderScorecard, showMessage, showPuttPopup, showWinnerPopup } from "./ui/scorecard.js";
 import { clientToVideo, drawGame, drawRawDets, drawSetupMarks, prepareCanvas } from "./ui/stage.js";
 
@@ -81,9 +78,6 @@ const state = {
 };
 
 const frameBuffer = new FrameBuffer({ seconds: 12, fps: 8, width: 640 });
-const holeTracker = new HoleTracker();
-let lastTrackAt = 0;
-let lastTrackStatus = "";
 const hardFrames = new HardFrameLogger({
   onSent: (n) => {
     el.learnCount.textContent = String(n);
@@ -186,7 +180,6 @@ function restoreSetup() {
   try {
     const setup = buildGameSetup(c);
     state.game = { setup, runner: new GameRunner(setup, { minConfidence: state.minConfidence }) };
-    holeTracker.capture(el.video, setup.holeBox);
     updateSetupStatus();
   } catch (e) {
     state.game = null;
@@ -196,17 +189,11 @@ function restoreSetup() {
 
 function updateSetupStatus(msg) {
   if (msg) el.setupStatus.textContent = msg;
-  else if (state.game) {
-    const ruler =
+  else if (state.game)
+    el.setupStatus.textContent =
       state.game.setup.scaleFrom === "ball"
-        ? "Distances use the golf ball as the ruler."
-        : "No ball was in view during setup, so distances use the hole's size; set up again with a ball on the mat for better numbers.";
-    const follow =
-      holeTracker.status === "lost"
-        ? " ⚠ Can't see the hole right now; the boxes stay where they were."
-        : " The hole and tee boxes follow the hole if the camera moves.";
-    el.setupStatus.textContent = `Ready ✓ ${ruler}${follow}`;
-  }
+        ? "Ready ✓ Distances use the golf ball as the ruler."
+        : "Ready ✓ No ball was in view during setup, so distances use the hole's size. Set up again with a ball on the mat for better numbers.";
   else el.setupStatus.textContent = "Not set up yet. Drag a box around the hole, then around the tee.";
 }
 
@@ -289,43 +276,11 @@ function finishSetup(holeBox, teeBox) {
     state.setupInput = input;
     store.set(setupKey(), input);
     state.game = { setup, runner: new GameRunner(setup, { minConfidence: state.minConfidence }) };
-    holeTracker.capture(el.video, setup.holeBox);
     updateSetupStatus();
     resetRound();
     showMessage(el.popup, "All set ✓ Put a ball in the tee box to start.");
   } catch (err) {
     showError(`Setup didn't work: ${err.message}`);
-  }
-}
-
-/**
- * Camera moved? Find the hole again and shift the hole and tee boxes with it. Game positions are
- * measured from the hole, so scores and the balls on the mat stay consistent.
- */
-function followHole() {
-  const now = performance.now();
-  if (now - lastTrackAt < 250 || !state.game || state.settingUp || !el.video.videoWidth) return;
-  if (state.game.runner.snapshot?.active) return; // never move the hole mid-putt
-  lastTrackAt = now;
-  const found = holeTracker.track(el.video);
-  if (holeTracker.status !== lastTrackStatus) {
-    lastTrackStatus = holeTracker.status;
-    updateSetupStatus();
-  }
-  if (!found) return;
-  const box = state.game.setup.holeBox;
-  const dx = found.x - box.x0;
-  const dy = found.y - box.y0;
-  if (Math.hypot(dx, dy) < 2) return; // ignore jitter
-  const shift = (b) => b && { x0: b.x0 + dx, y0: b.y0 + dy, x1: b.x1 + dx, y1: b.y1 + dy };
-  const input = { ...state.setupInput, holeBox: shift(state.setupInput.holeBox), teeBox: shift(state.setupInput.teeBox) };
-  try {
-    const moved = buildGameSetup(input);
-    Object.assign(state.game.setup, { calibration: moved.calibration, holeBox: moved.holeBox, teeBox: moved.teeBox });
-    state.setupInput = input;
-    store.set(setupKey(), input);
-  } catch {
-    /* keep the old position */
   }
 }
 
@@ -447,21 +402,8 @@ function lastPuttLabel() {
   const last = [...round.log].reverse().find((l) => l.status === "counted");
   if (!last || state.game.runner.snapshot?.active) return null;
   const e = last.entry;
-  // Only label the ball while it's still lying there: once it's picked up (or dropped in the
-  // hole), the label goes away shortly after.
-  const now = performance.now();
-  if (lastLabel.id !== last.result.id) lastLabel = { id: last.result.id, seenAt: now };
-  const cal = state.game.setup.calibration;
-  const here = currentDets().some((d) => {
-    if (d.confidence < state.minConfidence) return false;
-    const p = pxToMat(cal, groundPoint(d));
-    return Math.hypot(p.x - last.result.rest.x, p.y - last.result.rest.y) < 5;
-  });
-  if (here) lastLabel.seenAt = now;
-  if (now - lastLabel.seenAt > (e.holed ? 3000 : 800)) return null;
   return { rest: last.result.rest, text: e.holed ? "MADE!" : feetInches(e.distance), holed: e.holed };
 }
-let lastLabel = { id: null, seenAt: 0 };
 
 async function replayLast() {
   const r = state.lastPutt;
@@ -772,7 +714,6 @@ function frame() {
   const live = state.mode !== "upload" && (state.webcam || state.live) && video.videoWidth;
   if (live) frameBuffer.maybeCapture(video, sourceNow());
   if (state.game && !state.settingUp) checkAutoNewRound();
-  followHole();
   // Auto-learning: the putted ball has been out of sight for a moment mid-roll.
   const a = state.game?.runner.snapshot?.active;
   if (a && live && state.lastSourceT - (a.trail[a.trail.length - 1]?.t ?? 0) > 0.3) logHardFrame("ball_lost", `t${Math.round((a.trail[0]?.t ?? 0) * 10)}`);
