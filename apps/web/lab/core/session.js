@@ -57,7 +57,9 @@ export class PuttSession {
     update(frame) {
         const events = [];
         const tu = this.tuning;
-        const dtFrame = this.lastT > 0 ? Math.max(1 / 240, frame.t - this.lastT) : 1 / 30;
+        // Gaps between frames longer than 0.2 s don't widen the match distance any further:
+        // after a pause, a ball far away is a different ball, not a fast-moving one.
+        const dtFrame = this.lastT > 0 ? Math.min(0.2, Math.max(1 / 240, frame.t - this.lastT)) : 1 / 30;
         this.lastT = frame.t;
         const unclaimed = frame.balls.map((b) => b.p);
         // 1. Follow the active ball first so it can't be stolen by a nearby ball.

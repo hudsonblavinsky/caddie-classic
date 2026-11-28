@@ -106,3 +106,14 @@ video { display: block; width: 100%; max-height: 72vh; background: #000; }
 
 footer { color: var(--dim); font-size: 12px; padding: 0 24px 24px; }
 .check { display: flex; align-items: center; gap: 6px; flex-direction: row; cursor: pointer; }
+
+.turn-badge {
+  position: absolute; top: 12px; left: 12px; z-index: 2; padding: 8px 14px; border-radius: 10px; font-weight: 800;
+  background: rgba(6, 18, 15, 0.88); border: 1px solid var(--line); font-size: clamp(14px, 1.6vw, 20px);
+}
+.turn-badge.armed { border-color: var(--accent); color: var(--accent); }
+.turn-badge.rolling { border-color: var(--gold); color: var(--gold); }
+.big-button { width: 100%; margin-top: 12px; padding: 14px; font-size: 18px; }
+kbd { font-family: ui-monospace, Menlo, monospace; font-size: 0.8em; padding: 1px 6px; border-radius: 5px; border: 1px solid currentColor; opacity: 0.8; }
+
+#setup-status { margin-bottom: 10px; }

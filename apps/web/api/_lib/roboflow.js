@@ -14,14 +14,17 @@ export const MODELS = {
 
 export const DEFAULT_WORKSPACE = "hudsons-workspace-7m230";
 
+/** SAM 3 Workflow that finds cups/holes; used once during setup. */
+export const HOLE_FINDER_WORKFLOW = "caddie-classic-find-hole-sam-3";
+
 /**
  * Pull ball predictions out of a Workflow response.
  * Shape: { outputs: [ { ball: { image: {width,height}, predictions: [...] } } ] }
  * Tolerates `ball` being the predictions array itself.
  */
-export function parseWorkflowResponse(body) {
+export function parseWorkflowResponse(body, outputName = "ball") {
   const out = Array.isArray(body?.outputs) ? body.outputs[0] : null;
-  const ball = out?.ball;
+  const ball = out?.[outputName];
   const raw = Array.isArray(ball) ? ball : Array.isArray(ball?.predictions) ? ball.predictions : [];
   const image = (!Array.isArray(ball) && ball?.image) || null;
   const predictions = raw
@@ -32,6 +35,7 @@ export function parseWorkflowResponse(body) {
       width: p.width ?? 0,
       height: p.height ?? 0,
       confidence: p.confidence ?? 0,
+      ...(p.class ? { class: p.class } : {}),
     }));
   return {
     predictions,
@@ -40,7 +44,7 @@ export function parseWorkflowResponse(body) {
   };
 }
 
-export async function runBallWorkflow({ apiKey, workspace, workflowId, imageBase64, fetchImpl = fetch }) {
+export async function runBallWorkflow({ apiKey, workspace, workflowId, imageBase64, outputName = "ball", fetchImpl = fetch }) {
   const url = `https://serverless.roboflow.com/${encodeURIComponent(workspace)}/workflows/${encodeURIComponent(workflowId)}`;
   const res = await fetchImpl(url, {
     method: "POST",
@@ -60,5 +64,5 @@ export async function runBallWorkflow({ apiKey, workspace, workflowId, imageBase
     err.status = res.status;
     throw err;
   }
-  return parseWorkflowResponse(body);
+  return parseWorkflowResponse(body, outputName);
 }

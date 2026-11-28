@@ -34,14 +34,23 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
  * @param {{image:string, model:string, t:number, passcode:string, signal?:AbortSignal}} req
  */
 export async function detectFrame({ image, model, t, passcode, signal }) {
-  let delay = 800;
+  let delay = 400;
   for (let attempt = 0; ; attempt++) {
-    const res = await fetch("/api/detect", {
-      method: "POST",
-      headers: { "Content-Type": "application/json", "x-lab-passcode": passcode },
-      body: JSON.stringify({ image, model, t }),
-      signal,
-    });
+    let res;
+    try {
+      res = await fetch("/api/detect", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "x-lab-passcode": passcode },
+        body: JSON.stringify({ image, model, t }),
+        signal,
+      });
+    } catch (e) {
+      // "Failed to fetch": a dropped connection. Retry quietly a couple of times.
+      if (e.name === "AbortError" || attempt >= 2) throw e;
+      await sleep(delay);
+      delay *= 2;
+      continue;
+    }
     if (res.status === 401) throw new AuthError("Wrong passcode");
     if (res.ok) return res.json();
     const retryable = res.status === 429 || res.status >= 500;
@@ -57,4 +66,17 @@ export async function detectFrame({ image, model, t, passcode, signal }) {
     await sleep(delay);
     delay *= 2;
   }
+}
+
+/** Ask the server's SAM 3 Workflow for holes/cups in one frame. */
+export async function findHoles({ image, passcode }) {
+  const res = await fetch("/api/find-hole", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "x-lab-passcode": passcode },
+    body: JSON.stringify({ image }),
+  });
+  if (res.status === 401) throw new AuthError("Wrong passcode");
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+  return data.predictions;
 }

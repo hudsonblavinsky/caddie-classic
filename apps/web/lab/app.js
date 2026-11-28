@@ -1,16 +1,16 @@
 // The Caddie Classic web app: upload a video or connect a live Roboflow stream, set up the hole,
 // and play a two-player closest-to-the-hole round with a live scorecard.
-import { fetchModels, getPasscode, setPasscode } from "./api.js";
+import { fetchModels, findHoles, getPasscode, setPasscode } from "./api.js";
 import { computeRound, PUTTS_PER_PLAYER } from "./game/round.js";
 import { GameRunner } from "./game/runner.js";
-import { buildGameSetup, SETUP_STEPS } from "./game/setup.js";
+import { buildGameSetup, medianBallWidth, normBox, pickHole } from "./game/setup.js";
 import { drawOverlay, drawTimeline } from "./overlay.js";
 import { LiveStream, listStreamJobs } from "./sources/live.js";
 import { plannedTimes, processVideo, CONCURRENCY } from "./sources/upload.js";
 import { listCameras, WebcamSource } from "./sources/webcam.js";
 import { renderScorecard, showMessage, showPuttPopup, showWinnerPopup } from "./ui/scorecard.js";
 import { clientToVideo, drawGame, drawRawDets, drawSetupMarks, prepareCanvas } from "./ui/stage.js";
-import { buildTracks, summarize } from "./tracker.js";
+import { buildTracks, nearestSampleIndex, summarize } from "./tracker.js";
 
 const $ = (id) => document.getElementById(id);
 const el = Object.fromEntries(
@@ -19,8 +19,8 @@ const el = Object.fromEntries(
     "cam-status", "cam-stats", "pass-row", "pass", "upload-card", "live-card", "drop", "file", "upload-setup", "file-name",
     "model", "fps", "start", "cancel", "estimate", "progress", "progress-bar", "progress-text", "job", "find-jobs",
     "connect", "disconnect", "live-status", "error", "stage-wrap", "stage", "video", "overlay", "setup-banner",
-    "setup-step", "setup-undo", "setup-cancel", "popup", "timeline", "conf", "conf-value", "download", "stats",
-    "scorecard", "redo", "count-holed", "new-round", "p1", "p2", "setup-status", "mat-w", "mat-l", "hole-type",
+    "setup-step", "setup-manual", "setup-cancel", "setup-draw", "turn-badge", "start-turn", "popup", "timeline", "conf", "conf-value", "download", "stats",
+    "scorecard", "redo", "count-holed", "new-round", "p1", "p2", "setup-status", "hole-type",
     "setup-start", "setup-clear",
   ].map((id) => [id.replace(/-(\w)/g, (_, c) => c.toUpperCase()), $(id)]),
 );
@@ -49,7 +49,11 @@ const state = {
   setupClicks: null,
   game: null, // { setup, runner }
   settingUp: false,
-  setupPoints: [],
+  setupPhase: null, // "click" | "finding" | "drag"
+  setupClick: null,
+  setupBox: null,
+  dragFrom: null,
+  turn: { armed: false, armedAt: 0, accepted: new Set(), seen: 0, lastSourceT: 0 },
   overrides: {},
   roundFrom: 0,
   poppedIds: new Set(),
@@ -89,14 +93,15 @@ const setupKey = () => `caddie-setup-${state.mode}`;
 async function init() {
   el.pass.value = getPasscode();
   const prefs = store.get("caddie-prefs") || {};
-  if (prefs.matW) el.matW.value = prefs.matW;
-  if (prefs.matL) el.matL.value = prefs.matL;
+  if (prefs.holeType) el.holeType.value = prefs.holeType;
   if (prefs.p1) el.p1.value = prefs.p1;
   if (prefs.p2) el.p2.value = prefs.p2;
   try {
     const info = await fetchModels();
     el.model.innerHTML = info.models.map((m) => `<option value="${m.id}">${m.label}</option>`).join("");
     el.camModel.innerHTML = el.model.innerHTML;
+    // v3 learned from straight putts, the booth's main setup.
+    if (info.models.some((m) => m.id === "v3")) el.model.value = el.camModel.value = "v3";
     el.passRow.hidden = !info.passcodeRequired;
     if (!info.configured) showError("The server isn't connected to Roboflow yet (missing API key).");
   } catch (e) {
@@ -107,7 +112,7 @@ async function init() {
 }
 
 function savePrefs() {
-  store.set("caddie-prefs", { matW: el.matW.value, matL: el.matL.value, p1: el.p1.value, p2: el.p2.value });
+  store.set("caddie-prefs", { holeType: el.holeType.value, p1: el.p1.value, p2: el.p2.value });
   setPasscode(passcode());
 }
 
@@ -170,19 +175,32 @@ function tryRestoreSetup() {
 function updateSetupStatus(msg) {
   if (msg) el.setupStatus.textContent = msg;
   else if (state.game) {
-    const d = state.game.setup.distanceIn;
-    el.setupStatus.textContent = `Set up ✓  Tee to hole: ${Math.floor(d / 12)} ft ${Math.round(d % 12)} in. Hole: ${(state.game.setup.hole.radius * 2).toFixed(1)} in wide.`;
-  } else el.setupStatus.textContent = "Not set up yet. Until you set up the hole, the page only finds balls.";
+    el.setupStatus.textContent =
+      state.game.setup.scaleFrom === "ball"
+        ? "Hole set ✓ Measuring with the golf ball as the ruler."
+        : "Hole set ✓ No ball was in view, so distances use the hole's size as the ruler. Pick the hole again with a ball on the mat for better numbers.";
+  } else el.setupStatus.textContent = "Not set up yet. Until you pick the hole, the page only finds balls.";
 }
 
-function startSetup() {
-  const w = Number(el.matW.value);
-  const l = Number(el.matL.value);
-  if (!(w > 0 && l > 0)) {
-    showError("First type the mat's width and length in feet (Hole setup panel), then press Set up hole.");
-    el.matW.focus();
-    return;
-  }
+/** Detections at the current moment, for measuring the ball's size during setup. */
+function currentDets() {
+  if (state.mode !== "upload") return state.liveDets;
+  const i = nearestSampleIndex(state.samples, el.video.currentTime);
+  return state.samples[i]?.dets ?? [];
+}
+
+function grabFrame() {
+  const v = el.video;
+  const scale = Math.min(1, 1280 / v.videoWidth);
+  const c = document.createElement("canvas");
+  c.width = Math.round(v.videoWidth * scale);
+  c.height = Math.round(v.videoHeight * scale);
+  c.getContext("2d").drawImage(v, 0, 0, c.width, c.height);
+  const url = c.toDataURL("image/jpeg", 0.85);
+  return { image: url.slice(url.indexOf(",") + 1), scale };
+}
+
+function startSetup(manual = false) {
   if (!el.video.videoWidth) {
     showError(state.mode === "upload" ? "Load a video first." : state.mode === "webcam" ? "Start the camera first." : "Connect to the live camera first.");
     return;
@@ -191,62 +209,105 @@ function startSetup() {
   savePrefs();
   if (state.mode === "upload") el.video.pause();
   state.settingUp = true;
-  state.setupPoints = [];
+  state.setupClick = null;
+  state.setupBox = null;
+  state.dragFrom = null;
+  setSetupPhase(manual ? "drag" : "click");
   el.overlay.classList.add("clickable");
   el.setupBanner.hidden = false;
-  updateSetupBanner();
 }
 
-function updateSetupBanner() {
-  const step = SETUP_STEPS[state.setupPoints.length];
-  el.setupStep.textContent = step ? `Step ${state.setupPoints.length + 1} of ${SETUP_STEPS.length}: ${step.label}` : "";
+function setSetupPhase(phase, text) {
+  state.setupPhase = phase;
+  el.setupStep.textContent =
+    text ??
+    (phase === "click" ? "Click the hole" : phase === "finding" ? "Looking for the hole…" : "Drag a box around the hole");
+  el.setupManual.hidden = phase !== "click";
 }
 
 function endSetup() {
   state.settingUp = false;
+  state.setupPhase = null;
   el.overlay.classList.remove("clickable");
   el.setupBanner.hidden = true;
 }
 
-function onSetupClick(e) {
-  if (!state.settingUp) return;
+async function onSetupClick(e) {
+  if (!state.settingUp || state.setupPhase !== "click") return;
   const p = clientToVideo(el.video, e.clientX, e.clientY);
   const { w, h } = frameSize();
   if (p.x < 0 || p.y < 0 || p.x > w || p.y > h) return;
-  const key = SETUP_STEPS[state.setupPoints.length].key;
-  const kind = key.startsWith("corner") ? "corner" : key === "tee" ? "tee" : "hole";
-  state.setupPoints.push({ ...p, kind, key });
-  if (state.setupPoints.length < SETUP_STEPS.length) {
-    updateSetupBanner();
-    return;
+  state.setupClick = p;
+  setSetupPhase("finding");
+  try {
+    const { image, scale } = grabFrame();
+    const preds = (await findHoles({ image, passcode: passcode() })).map((q) => ({
+      ...q,
+      x: q.x / scale,
+      y: q.y / scale,
+      width: q.width / scale,
+      height: q.height / scale,
+    }));
+    const box = pickHole(preds, p, w, h);
+    if (box) {
+      finishSetup(box);
+      showMessage(el.popup, "Found the hole ✓");
+      return;
+    }
+    setSetupPhase("drag", "Couldn't spot it automatically. Drag a box around the hole");
+  } catch (err) {
+    setSetupPhase("drag", `Couldn't check (${err.message}). Drag a box around the hole`);
   }
-  const byKey = Object.fromEntries(state.setupPoints.map((q) => [q.key, { x: q.x, y: q.y }]));
-  const clicks = {
+}
+
+function onSetupPointerDown(e) {
+  if (!state.settingUp || state.setupPhase !== "drag") return;
+  state.dragFrom = clientToVideo(el.video, e.clientX, e.clientY);
+  state.setupBox = { x0: state.dragFrom.x, y0: state.dragFrom.y, x1: state.dragFrom.x, y1: state.dragFrom.y };
+  el.overlay.setPointerCapture?.(e.pointerId);
+}
+
+function onSetupPointerMove(e) {
+  if (!state.dragFrom) return;
+  const p = clientToVideo(el.video, e.clientX, e.clientY);
+  state.setupBox = { x0: state.dragFrom.x, y0: state.dragFrom.y, x1: p.x, y1: p.y };
+}
+
+function onSetupPointerUp() {
+  if (!state.dragFrom) return;
+  state.dragFrom = null;
+  const b = normBox(state.setupBox);
+  if (b.x1 - b.x0 < 6 || b.y1 - b.y0 < 4) return; // a click, not a drag
+  finishSetup(b);
+}
+
+function finishSetup(box) {
+  const { w, h } = frameSize();
+  const input = {
     frameWidth: w,
     frameHeight: h,
-    corners: [byKey.corner0, byKey.corner1, byKey.corner2, byKey.corner3],
-    widthFt: Number(el.matW.value),
-    lengthFt: Number(el.matL.value),
-    holeCenter: byKey.holeCenter,
-    holeEdge: byKey.holeEdge,
-    tee: byKey.tee,
+    holeBox: box,
+    ballWidthPx: medianBallWidth(currentDets(), state.minConfidence),
     holeType: el.holeType.value,
   };
   endSetup();
   try {
-    const setup = buildGameSetup(clicks);
-    state.setupClicks = clicks;
-    store.set(setupKey(), clicks);
+    const setup = buildGameSetup(input);
+    state.setupClicks = input;
+    store.set(setupKey(), input);
     state.game = { setup, runner: new GameRunner(setup, { minConfidence: state.minConfidence }) };
     updateSetupStatus();
     resetRound();
   } catch (err) {
-    showError(`Setup didn't work: ${err.message}. Try again and click the corners in order.`);
+    showError(`Setup didn't work: ${err.message}`);
   }
 }
 
 // ---------- round ----------
+const manualTurns = () => state.mode !== "upload";
+
 function resetRound() {
+  state.turn.armed = false;
   state.overrides = {};
   state.roundFrom = state.game ? state.game.runner.results.length : 0;
   state.poppedIds = new Set();
@@ -256,11 +317,66 @@ function resetRound() {
 }
 
 function currentRound() {
-  const results = state.game ? state.game.runner.results.slice(Math.min(state.roundFrom, state.game.runner.results.length)) : [];
+  const all = state.game ? state.game.runner.results.slice(Math.min(state.roundFrom, state.game.runner.results.length)) : [];
+  const results = manualTurns() ? all.filter((r) => state.turn.accepted.has(r.id)) : all;
   return { round: computeRound(results, state.overrides, { players: players(), puttsPerPlayer: perPlayer }), results };
 }
 
+/** Decide which newly finished putts count: in live modes only the first one after Enter. */
+function acceptNewResults() {
+  if (!state.game) return;
+  const res = state.game.runner.results;
+  if (state.turn.seen > res.length) state.turn.seen = 0;
+  for (const r of res.slice(state.turn.seen)) {
+    if (manualTurns() && state.turn.armed && r.startT >= state.turn.armedAt - 0.3) {
+      state.turn.accepted.add(r.id);
+      if (r.outcome !== "lost") state.turn.armed = false;
+    }
+  }
+  state.turn.seen = res.length;
+}
+
+function armTurn() {
+  if (!state.game) {
+    showMessage(el.popup, "Pick the hole first (Hole setup, right).");
+    return;
+  }
+  const { round } = currentRound();
+  if (round.done) {
+    showMessage(el.popup, "Round over. Press New round to play again.");
+    return;
+  }
+  state.turn.armed = true;
+  state.turn.armedAt = state.turn.lastSourceT;
+}
+
+function updateTurnBadge() {
+  const badge = el.turnBadge;
+  el.startTurn.hidden = !manualTurns() || !state.game;
+  if (!manualTurns() || !state.game || el.stageWrap.hidden) {
+    badge.hidden = true;
+    return;
+  }
+  const { round } = currentRound();
+  const name = round.next ? round.players[round.next.playerIdx] : "";
+  let text;
+  let cls = "";
+  if (round.done) text = "Round over. Press New round";
+  else if (state.turn.armed && state.game.runner.snapshot?.active) {
+    text = `${name}: rolling…`;
+    cls = "rolling";
+  } else if (state.turn.armed) {
+    text = `${name}: putt now!`;
+    cls = "armed";
+  } else text = `Press Enter when ${name} is ready`;
+  badge.textContent = text;
+  badge.className = `turn-badge ${cls}`;
+  badge.hidden = false;
+  el.startTurn.disabled = round.done || state.turn.armed;
+}
+
 function updateRound(force = false) {
+  acceptNewResults();
   const { round, results } = currentRound();
   const sig = JSON.stringify([results.map((r) => r.id), state.overrides, round.players]);
   if (!force && sig === state.lastRoundSig) return;
@@ -474,6 +590,7 @@ async function connectLive() {
       const k = r.imageWidth && vw ? vw / r.imageWidth : 1;
       const dets = k === 1 ? r.dets : r.dets.map((d) => ({ x: d.x * k, y: d.y * k, width: d.width * k, height: d.height * k, confidence: d.confidence }));
       state.liveDets = dets;
+      state.turn.lastSourceT = r.t;
       if (state.game && !state.settingUp) {
         state.game.runner.push(r.t, dets);
         updateRound();
@@ -534,6 +651,7 @@ async function startWebcam() {
     },
     onDetections: ({ t, dets }) => {
       state.liveDets = dets;
+      state.turn.lastSourceT = t;
       if (state.game && !state.settingUp) {
         state.game.runner.push(t, dets);
         updateRound();
@@ -578,16 +696,17 @@ function frame() {
 
   if (state.settingUp) {
     const ctx = prepareCanvas(el.overlay, video);
-    drawSetupMarks(ctx, video, state.setupPoints);
+    drawSetupMarks(ctx, video, { click: state.setupClick, box: state.setupBox });
   } else if (state.game) {
     const ctx = prepareCanvas(el.overlay, video);
-    drawGame(ctx, video, state.game.setup, state.game.runner.snapshot, state.setupClicks?.corners);
+    drawGame(ctx, video, state.game.setup, state.game.runner.snapshot);
   } else if (state.mode === "upload") {
     drawOverlay(el.overlay, video, { samples: state.samples, tracks: state.tracks, step: state.step, minConfidence: state.minConfidence, trailS: 1.5, showLabels: true });
   } else {
     const ctx = prepareCanvas(el.overlay, video);
     drawRawDets(ctx, video, state.liveDets, state.minConfidence);
   }
+  updateTurnBadge();
   if (state.mode === "upload" && state.meta) drawTimeline(el.timeline, state.samples, state.meta.duration, video.currentTime, state.minConfidence);
 }
 
@@ -645,11 +764,22 @@ el.timeline.addEventListener("click", (e) => {
   el.video.currentTime = ((e.clientX - r.left) / r.width) * state.meta.duration;
 });
 el.overlay.addEventListener("click", onSetupClick);
-el.setupStart.addEventListener("click", startSetup);
+el.overlay.addEventListener("pointerdown", onSetupPointerDown);
+el.overlay.addEventListener("pointermove", onSetupPointerMove);
+el.overlay.addEventListener("pointerup", onSetupPointerUp);
+el.setupStart.addEventListener("click", () => startSetup(false));
+el.setupDraw.addEventListener("click", () => startSetup(true));
+el.setupManual.addEventListener("click", () => setSetupPhase("drag"));
 el.setupCancel.addEventListener("click", endSetup);
-el.setupUndo.addEventListener("click", () => {
-  state.setupPoints.pop();
-  updateSetupBanner();
+el.startTurn.addEventListener("click", armTurn);
+el.holeType.addEventListener("change", () => {
+  savePrefs();
+  if (state.setupClicks) {
+    state.setupClicks = { ...state.setupClicks, holeType: el.holeType.value };
+    store.set(setupKey(), state.setupClicks);
+    tryRestoreSetup();
+    resetRound();
+  }
 });
 el.setupClear.addEventListener("click", () => {
   state.setupClicks = null;
@@ -662,6 +792,7 @@ el.redo.addEventListener("click", () => {
   const { round } = currentRound();
   if (round.lastCountedId === null) return;
   state.overrides = { ...state.overrides, [round.lastCountedId]: "void" };
+  state.turn.armed = false;
   updateRound(true);
 });
 el.countHoled.addEventListener("click", () => {
@@ -681,10 +812,14 @@ el.newRound.addEventListener("click", () => {
     updateRound(true);
   }),
 );
-[el.matW, el.matL].forEach((i) => i.addEventListener("change", savePrefs));
 el.pass.addEventListener("change", savePrefs);
 window.addEventListener("keydown", (e) => {
   if (e.key === "Escape" && state.settingUp) endSetup();
+  const typing = ["INPUT", "SELECT", "TEXTAREA"].includes(document.activeElement?.tagName);
+  if (e.key === "Enter" && !typing && manualTurns() && !state.settingUp) {
+    e.preventDefault();
+    armTurn();
+  }
 });
 
 init();

@@ -1,6 +1,5 @@
 // Mapping between source-video pixels and the on-screen video, and the game overlay drawing.
 import { matToPx } from "../core/index.js";
-import { floorCirclePx, floorRectPx } from "../game/setup.js";
 import { feetInches, feetPerSecond } from "../game/units.js";
 
 /** Where the video is drawn inside its element (object-fit: contain), in CSS pixels. */
@@ -37,15 +36,6 @@ export function prepareCanvas(canvas, video) {
   return ctx;
 }
 
-function poly(ctx, pts, map) {
-  ctx.beginPath();
-  pts.forEach((p, i) => {
-    const q = map(p);
-    if (i) ctx.lineTo(q.x, q.y);
-    else ctx.moveTo(q.x, q.y);
-  });
-}
-
 function pill(ctx, text, x, y, color, size = 14) {
   ctx.font = `700 ${size}px ui-monospace, Menlo, monospace`;
   const tw = ctx.measureText(text).width;
@@ -61,43 +51,28 @@ function pill(ctx, text, x, y, color, size = 14) {
 }
 
 /**
- * Game overlay: mat outline, hole ring, tee box, active ball with trail, speed and distance.
+ * Game overlay: hole outline, other balls, the active ball with trail, speed and distance.
  * @param {CanvasRenderingContext2D} ctx
  * @param {HTMLVideoElement} video
- * @param {{calibration:any, hole:any}} setup
+ * @param {{calibration:any, hole:any, holeBox:{x0:number,y0:number,x1:number,y1:number}}} setup
  * @param {any} snapshot SessionSnapshot from the core engine (inches)
- * @param {{x:number,y:number}[]} corners mat corners in source pixels
  */
-export function drawGame(ctx, video, setup, snapshot, corners) {
+export function drawGame(ctx, video, setup, snapshot) {
   const { s, ox, oy } = contentRect(video);
   const px = (p) => ({ x: ox + p.x * s, y: oy + p.y * s });
   const fromMat = (p) => px(matToPx(setup.calibration, p));
   const { hole } = setup;
 
-  // Mat outline
-  if (corners?.length === 4) {
-    ctx.strokeStyle = "rgba(255,255,255,0.25)";
-    ctx.lineWidth = 1.5;
-    poly(ctx, [...corners, corners[0]], px);
-    ctx.stroke();
-  }
-
-  // Tee box
-  ctx.setLineDash([6, 6]);
-  ctx.strokeStyle = "rgba(95,242,210,0.7)";
-  ctx.lineWidth = 2;
-  poly(ctx, floorRectPx(setup.calibration, hole.teeZone), px);
-  ctx.stroke();
-  ctx.setLineDash([]);
-
-  // Hole ring
-  const ring = floorCirclePx(setup.calibration, hole.center, hole.radius);
+  // Hole outline (an ellipse inside the picked box)
+  const b = setup.holeBox;
+  const c0 = px({ x: (b.x0 + b.x1) / 2, y: (b.y0 + b.y1) / 2 });
   ctx.save();
   ctx.shadowColor = "#f5c542";
   ctx.shadowBlur = 14;
   ctx.strokeStyle = "#f5c542";
   ctx.lineWidth = 3;
-  poly(ctx, ring, px);
+  ctx.beginPath();
+  ctx.ellipse(c0.x, c0.y, Math.max(3, ((b.x1 - b.x0) / 2) * s), Math.max(2, ((b.y1 - b.y0) / 2) * s), 0, 0, Math.PI * 2);
   ctx.stroke();
   ctx.restore();
 
@@ -174,25 +149,27 @@ export function drawRawDets(ctx, video, dets, minConfidence) {
   }
 }
 
-/** Setup mode: show the points clicked so far. */
-export function drawSetupMarks(ctx, video, points) {
+/** Setup mode: the click point and/or the box being dragged around the hole. */
+export function drawSetupMarks(ctx, video, { click, box }) {
   const { s, ox, oy } = contentRect(video);
   const px = (p) => ({ x: ox + p.x * s, y: oy + p.y * s });
-  const corners = points.filter((p) => p.kind === "corner");
-  if (corners.length > 1) {
-    ctx.strokeStyle = "rgba(95,242,210,0.9)";
+  if (box) {
+    const a = px({ x: box.x0, y: box.y0 });
+    const b = px({ x: box.x1, y: box.y1 });
+    ctx.setLineDash([6, 5]);
+    ctx.strokeStyle = "#f5c542";
     ctx.lineWidth = 2;
-    poly(ctx, corners.length === 4 ? [...corners, corners[0]] : corners, px);
+    ctx.strokeRect(a.x, a.y, b.x - a.x, b.y - a.y);
+    ctx.setLineDash([]);
+    ctx.beginPath();
+    ctx.ellipse((a.x + b.x) / 2, (a.y + b.y) / 2, Math.abs(b.x - a.x) / 2, Math.abs(b.y - a.y) / 2, 0, 0, Math.PI * 2);
     ctx.stroke();
   }
-  for (const p of points) {
-    const q = px(p);
-    ctx.fillStyle = p.kind === "corner" ? "#5ff2d2" : p.kind === "tee" ? "#9b8cff" : "#f5c542";
+  if (click) {
+    const q = px(click);
+    ctx.fillStyle = "#f5c542";
     ctx.beginPath();
-    ctx.arc(q.x, q.y, 6, 0, Math.PI * 2);
+    ctx.arc(q.x, q.y, 7, 0, Math.PI * 2);
     ctx.fill();
-    ctx.strokeStyle = "#000";
-    ctx.lineWidth = 1.5;
-    ctx.stroke();
   }
 }

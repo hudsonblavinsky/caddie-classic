@@ -1,85 +1,96 @@
-// Turns staff clicks on a video frame into a calibrated hole configuration.
-// Pixel coordinates are source-video pixels. Game geometry is inches on the floor plane.
-import { calibrateFromCorners, DEFAULT_CAPTURE_SPEED, DEFAULT_DECEL, matToPx, pxToMat } from "../core/index.js";
+// One-click hole setup. The staff click the hole (or drag a box around it); everything else is
+// measured relative to the picture, using the golf ball itself as the ruler (a ball is 1.68 in wide).
+//
+// Geometry: pixels are mapped to a flat, hole-centred plane. The hole's outline tells us how
+// squashed the floor looks from this camera (a round hole seen from a low angle is a wide, short
+// ellipse), so vertical pixels are stretched by width/height to undo that near the hole. The scale
+// comes from the ball's width in pixels, or from the hole (assumed a 4.25 in cup) if no ball is seen.
+import { DEFAULT_CAPTURE_SPEED, DEFAULT_DECEL, invert3 } from "../core/index.js";
+
+export const BALL_DIAMETER_IN = 1.68;
+export const CUP_DIAMETER_IN = 4.25;
+const HUGE = 1e6;
 
 /**
- * @typedef {{x:number,y:number}} P
- * @typedef {{
- *   frameWidth:number, frameHeight:number,
- *   corners: P[],            // 4 floor points: far-left, far-right, near-right, near-left
- *   widthFt:number, lengthFt:number,
- *   holeCenter: P, holeEdge: P,
- *   tee: P,
- *   holeType: "cup"|"ramp",
- * }} SetupClicks
+ * @typedef {{x0:number,y0:number,x1:number,y1:number}} Box  source-video pixels
+ * @typedef {{frameWidth:number, frameHeight:number, holeBox:Box, ballWidthPx:number|null, holeType:"cup"|"ramp"}} SetupInput
  */
 
-export const SETUP_STEPS = [
-  { key: "corner0", label: "Click the FAR-LEFT corner of the mat" },
-  { key: "corner1", label: "Click the FAR-RIGHT corner of the mat" },
-  { key: "corner2", label: "Click the NEAR-RIGHT corner of the mat" },
-  { key: "corner3", label: "Click the NEAR-LEFT corner of the mat" },
-  { key: "holeCenter", label: "Click the CENTRE of the hole" },
-  { key: "holeEdge", label: "Click the EDGE of the hole" },
-  { key: "tee", label: "Click where players PUTT FROM" },
-];
+export function normBox(b) {
+  return { x0: Math.min(b.x0, b.x1), y0: Math.min(b.y0, b.y1), x1: Math.max(b.x0, b.x1), y1: Math.max(b.y0, b.y1) };
+}
 
-export const TEE_HALF_SIZE_IN = 15;
-
-/** Build the calibration + core HoleConfig from completed setup clicks. */
+/** Build the calibration and core HoleConfig from the hole outline. */
 export function buildGameSetup(s) {
-  if (!s || s.corners?.length !== 4 || !s.holeCenter || !s.holeEdge || !s.tee) throw new Error("Setup isn't finished");
-  if (!(s.widthFt > 0 && s.lengthFt > 0)) throw new Error("Enter the mat's width and length in feet");
-  const calibration = calibrateFromCorners(s.corners, s.widthFt * 12, s.lengthFt * 12, s.frameWidth, s.frameHeight);
-  const center = pxToMat(calibration, s.holeCenter);
-  const edge = pxToMat(calibration, s.holeEdge);
-  const radius = Math.max(1, Math.hypot(edge.x - center.x, edge.y - center.y));
-  const tee = pxToMat(calibration, s.tee);
-  const h = TEE_HALF_SIZE_IN;
+  if (!s?.holeBox) throw new Error("Pick the hole first");
+  const box = normBox(s.holeBox);
+  const W = box.x1 - box.x0;
+  const H = box.y1 - box.y0;
+  if (W < 4 || H < 2) throw new Error("That outline is too small. Drag a box around the whole hole.");
+  const cx = (box.x0 + box.x1) / 2;
+  const cy = (box.y0 + box.y1) / 2;
+  const squash = Math.min(8, Math.max(1, W / H));
+  const ballPx = s.ballWidthPx && s.ballWidthPx > 2 ? s.ballWidthPx : null;
+  const k = ballPx ? BALL_DIAMETER_IN / ballPx : CUP_DIAMETER_IN / W; // inches per pixel
+  const toMat = [k, 0, -k * cx, 0, k * squash, -k * squash * cy, 0, 0, 1];
+  const calibration = {
+    kind: "similarity",
+    toMat,
+    toPx: invert3(toMat),
+    imageWidth: s.frameWidth,
+    imageHeight: s.frameHeight,
+  };
   const type = s.holeType === "ramp" ? "ramp" : "cup";
   const hole = {
     id: "hole-1",
     name: "Hole 1",
-    center,
-    radius,
+    center: { x: 0, y: 0 },
+    radius: (k * W) / 2,
     type,
     captureSpeed: DEFAULT_CAPTURE_SPEED[type],
-    teeZone: { x0: tee.x - h, y0: tee.y - h, x1: tee.x + h, y1: tee.y + h },
+    // No tee to set up: turns are started with Enter, so any ball that starts rolling counts.
+    teeZone: { x0: -HUGE, y0: -HUGE, x1: HUGE, y1: HUGE },
     bumpers: [],
     blockers: [],
     decel: DEFAULT_DECEL,
     slope: { x: 0, y: 0 },
     par: 2,
   };
-  const distanceIn = Math.hypot(center.x - tee.x, center.y - tee.y);
-  return { calibration, hole, distanceIn };
+  return { calibration, hole, holeBox: box, scaleFrom: ballPx ? "ball" : "hole", inchesPerPx: k };
 }
 
 /**
- * Floor contact point of a detected ball in source pixels. The bottom of the
- * box touches the floor; 40% of the height below the centre sits close to it
- * for both overhead and low side views.
+ * Choose the detected hole nearest the click. Prefers boxes containing the click; ignores
+ * anything bigger than a third of the frame (that's the mat or the floor, not a hole).
+ * @param {{x:number,y:number,width:number,height:number,confidence:number}[]} preds centre-format boxes
+ */
+export function pickHole(preds, click, frameWidth, frameHeight) {
+  const boxes = preds
+    .map((p) => ({ x0: p.x - p.width / 2, y0: p.y - p.height / 2, x1: p.x + p.width / 2, y1: p.y + p.height / 2, p }))
+    .filter((b) => (b.x1 - b.x0) * (b.y1 - b.y0) < (frameWidth * frameHeight) / 3);
+  if (!boxes.length) return null;
+  const pad = Math.max(frameWidth, frameHeight) * 0.02;
+  const score = (b) => {
+    const inside = click.x >= b.x0 - pad && click.x <= b.x1 + pad && click.y >= b.y0 - pad && click.y <= b.y1 + pad;
+    const d = Math.hypot(click.x - (b.x0 + b.x1) / 2, click.y - (b.y0 + b.y1) / 2);
+    return (inside ? 0 : 1e6) + d;
+  };
+  const best = boxes.sort((a, b) => score(a) - score(b))[0];
+  const maxDist = Math.max(frameWidth, frameHeight) * 0.12;
+  const inside = score(best) < 1e6;
+  if (!inside && Math.hypot(click.x - (best.x0 + best.x1) / 2, click.y - (best.y0 + best.y1) / 2) > maxDist) return null;
+  return { x0: best.x0, y0: best.y0, x1: best.x1, y1: best.y1 };
+}
+
+/** Median width of the balls the model is sure about, to use as the ruler. */
+export function medianBallWidth(dets, minConfidence = 0.5) {
+  const w = dets.filter((d) => d.confidence >= minConfidence && d.width > 2).map((d) => d.width).sort((a, b) => a - b);
+  if (!w.length) return null;
+  return w[Math.floor(w.length / 2)];
+}
+
+/**
+ * Floor contact point of a detected ball in source pixels. The bottom of the box touches the
+ * floor; 40% of the height below the centre sits close to it for overhead and low side views.
  */
 export const groundPoint = (d) => ({ x: d.x, y: d.y + d.height * 0.4 });
-
-/** Project a circle on the floor into pixels (polyline), for drawing the hole/tee in perspective. */
-export function floorCirclePx(calibration, center, radius, n = 40) {
-  const pts = [];
-  for (let i = 0; i <= n; i++) {
-    const a = (i / n) * Math.PI * 2;
-    pts.push(matToPx(calibration, { x: center.x + Math.cos(a) * radius, y: center.y + Math.sin(a) * radius }));
-  }
-  return pts;
-}
-
-export function floorRectPx(calibration, r) {
-  return [
-    { x: r.x0, y: r.y0 },
-    { x: r.x1, y: r.y0 },
-    { x: r.x1, y: r.y1 },
-    { x: r.x0, y: r.y1 },
-    { x: r.x0, y: r.y0 },
-  ].map((p) => matToPx(calibration, p));
-}
-
-export { matToPx, pxToMat };

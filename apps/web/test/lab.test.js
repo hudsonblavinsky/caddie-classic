@@ -9,7 +9,7 @@ test("parses the Workflow response shape", () => {
     outputs: [{ ball: { image: { width: 1280, height: 720 }, predictions: [{ x: 10, y: 20, width: 30, height: 30, confidence: 0.9, class: "ball" }] } }],
   });
   assert.equal(out.imageWidth, 1280);
-  assert.deepEqual(out.predictions, [{ x: 10, y: 20, width: 30, height: 30, confidence: 0.9 }]);
+  assert.deepEqual(out.predictions, [{ x: 10, y: 20, width: 30, height: 30, confidence: 0.9, class: "ball" }]);
   assert.deepEqual(parseWorkflowResponse({}).predictions, []);
 });
 

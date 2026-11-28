@@ -91,9 +91,10 @@
             <canvas id="overlay"></canvas>
             <div id="setup-banner" class="setup-banner" hidden>
               <span id="setup-step"></span>
-              <button id="setup-undo" type="button">Undo click</button>
+              <button id="setup-manual" type="button">Draw it myself</button>
               <button id="setup-cancel" type="button">Cancel</button>
             </div>
+            <div id="turn-badge" class="turn-badge" hidden></div>
             <div id="popup" class="popup" hidden></div>
           </div>
           <canvas id="timeline" class="timeline" title="Click to jump. Green = ball found, brown = no ball, red = error"></canvas>
@@ -112,6 +113,7 @@
         <div class="card">
           <h2>Scorecard</h2>
           <div id="scorecard"></div>
+          <button id="start-turn" class="primary big-button" type="button" hidden>Start turn <kbd>Enter</kbd></button>
           <div class="buttons">
             <button id="redo" type="button" title="Doesn't count the last putt, so the same player goes again">Redo last putt</button>
             <button id="count-holed" type="button">Count last as holed</button>
@@ -121,16 +123,12 @@
             <label>Player 1 <input id="p1" value="Player 1" maxlength="20" /></label>
             <label>Player 2 <input id="p2" value="Player 2" maxlength="20" /></label>
           </div>
-          <p class="hint">Players take turns, 3 putts each. Lowest total distance to the hole wins.</p>
+          <p class="hint">Players take turns, 3 putts each. Press <kbd>Enter</kbd> when the next player is ready; only the putt after that counts. Lowest total distance to the hole wins.</p>
         </div>
 
         <div class="card">
           <h2>Hole setup</h2>
-          <p id="setup-status" class="hint">Not set up yet. Until you set up the hole, the page only finds balls.</p>
-          <div class="row">
-            <label>Mat width (ft) <input id="mat-w" type="number" min="1" max="40" step="0.5" /></label>
-            <label>Mat length (ft) <input id="mat-l" type="number" min="1" max="60" step="0.5" /></label>
-          </div>
+          <p id="setup-status" class="hint">Not set up yet. Until you pick the hole, the page only finds balls.</p>
           <label>Target
             <select id="hole-type">
               <option value="cup">Cup (fast balls can lip out)</option>
@@ -138,10 +136,11 @@
             </select>
           </label>
           <div class="buttons">
-            <button id="setup-start" class="primary" type="button">Set up hole</button>
+            <button id="setup-start" class="primary" type="button">Pick the hole</button>
+            <button id="setup-draw" type="button">Draw it myself</button>
             <button id="setup-clear" type="button">Clear</button>
           </div>
-          <p class="hint">You'll click the 4 corners of the mat, the hole's centre and edge, then where players putt from.</p>
+          <p class="hint">Click the hole once and a Roboflow model outlines it. Distances are measured using the golf ball as a ruler (it's 1.68 in wide), so there's nothing to measure.</p>
         </div>
       </aside>
     </main>

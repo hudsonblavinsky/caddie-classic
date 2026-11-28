@@ -109,3 +109,13 @@ test("a firm putt at a low frame rate (10 fps) is still picked up and holed", ()
   assert.equal(results.length, 1);
   assert.equal(results[0]!.outcome, "holed");
 });
+
+test("after a pause, a new ball elsewhere is not mistaken for the retired one moving", () => {
+  const a = synthPutt({ hole, v0: { x: 0, y: -speedForDistance(D - 20) }, fps: 10, postS: 2.5, t0: 1 });
+  const lastT = a.frames[a.frames.length - 1]!.t;
+  // 1 s with nothing in view, then a fresh ball at the tee (the old one was picked up).
+  const b = synthPutt({ hole, v0: { x: 0, y: -speedForDistance(D + 14) }, fps: 10, t0: lastT + 1 });
+  const { results } = run(new PuttSession(hole), [...a.frames, ...b.frames]);
+  assert.equal(results.length, 2);
+  assert.equal(results[1]!.outcome, "holed");
+});
