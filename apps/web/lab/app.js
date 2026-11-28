@@ -26,7 +26,7 @@ const el = Object.fromEntries(
     "cam-status", "cam-stats", "pass-row", "pass", "upload-card", "live-card", "drop", "file", "upload-setup", "file-name",
     "model", "fps", "start", "cancel", "estimate", "progress", "progress-bar", "progress-text", "job", "find-jobs",
     "connect", "disconnect", "live-status", "error", "stage-wrap", "stage", "video", "overlay", "setup-banner",
-    "setup-step", "setup-manual", "setup-cancel", "setup-draw", "turn-badge", "start-turn", "turn-mode", "turn-mode-row",
+    "setup-step", "setup-manual", "setup-cancel", "setup-draw", "turn-badge", "start-turn", "stage-replay",
     "replay", "replay-layer", "replay-canvas", "replay-close", "stroke-on", "stroke", "learn-on", "learn-count", "popup", "timeline", "conf", "conf-value", "download", "stats",
     "scorecard", "redo", "count-holed", "new-round", "p1", "p2", "setup-status", "hole-type",
     "setup-start", "setup-clear",
@@ -61,7 +61,7 @@ const state = {
   setupClick: null,
   setupBox: null,
   dragFrom: null,
-  turn: { armed: false, armedAt: 0, accepted: new Set(), seen: 0, lastSourceT: 0, lastResultWall: 0, knownBalls: [], newBallSince: null },
+  turn: { status: "idle", cooldownUntil: 0, accepted: new Set(), seen: 0, lastSourceT: 0, lastResultWall: 0 },
   strokes: {}, // puttId → analysis | "pending"
   lastPutt: null, // last counted putt result, for replay
   replay: null,
@@ -78,10 +78,7 @@ const gesture = new GestureWatcher({
   video: el.video,
   passcode: () => passcode(),
   onThumbsUp: () => {
-    if (!state.turn.armed) {
-      armTurn();
-      showMessage(el.popup, "👍 Got it, putt away!");
-    }
+    if (state.turn.status !== "playing") startRound("thumbs");
   },
 });
 const hardFrames = new HardFrameLogger({
@@ -136,7 +133,6 @@ async function init() {
   el.pass.value = getPasscode();
   const prefs = store.get("caddie-prefs") || {};
   if (prefs.holeType) el.holeType.value = prefs.holeType;
-  if (prefs.turnMode) el.turnMode.value = prefs.turnMode;
   if (prefs.p1) el.p1.value = prefs.p1;
   if (prefs.p2) el.p2.value = prefs.p2;
   try {
@@ -155,7 +151,7 @@ async function init() {
 }
 
 function savePrefs() {
-  store.set("caddie-prefs", { holeType: el.holeType.value, turnMode: el.turnMode.value, p1: el.p1.value, p2: el.p2.value });
+  store.set("caddie-prefs", { holeType: el.holeType.value, p1: el.p1.value, p2: el.p2.value });
   setPasscode(passcode());
 }
 
@@ -353,15 +349,37 @@ function finishSetup(box) {
 
 // ---------- round ----------
 const manualTurns = () => state.mode !== "upload";
+/** Pause after each putt before the next one can count (seconds), so retrieving the ball is ignored. */
+const COOLDOWN_S = 3;
 
+/**
+ * Round flow for live camera modes:
+ *   idle    → nothing counts; a thumbs-up, "New round" or Enter starts the round.
+ *   playing → the next real putt (settled ball, rolls toward the target, 6 in+) counts for whoever
+ *             is up; then a short cooldown while the result shows and the ball is fetched.
+ *   over    → winner shown; a thumbs-up, "New round" or Enter starts the next round.
+ * Uploaded videos skip idle/cooldown: every real putt in the video counts, alternating players.
+ */
 function resetRound() {
-  state.turn.armed = false;
   state.overrides = {};
   state.roundFrom = state.game ? state.game.runner.results.length : 0;
   state.poppedIds = new Set();
   state.winnerShownFor = null;
   state.lastRoundSig = "";
+  state.turn.status = manualTurns() ? "idle" : "playing";
   updateRound(true);
+}
+
+function startRound(via = "button") {
+  if (!state.game) {
+    showMessage(el.popup, "Pick the target first (Hole setup, right).");
+    return;
+  }
+  resetRound();
+  state.turn.status = "playing";
+  state.turn.cooldownUntil = sourceNow() + 0.5;
+  const first = players()[0];
+  showMessage(el.popup, via === "thumbs" ? `👍 Game on! ${first}, you're up.` : `Game on! ${first}, you're up.`);
 }
 
 function currentRound() {
@@ -373,63 +391,22 @@ function currentRound() {
   };
 }
 
-/** Decide which newly finished putts count: in live modes only the first one after Enter. */
+/** Decide which newly finished putts count (live modes: only while playing, and not during the cooldown). */
 function acceptNewResults() {
   if (!state.game) return;
   const res = state.game.runner.results;
   if (state.turn.seen > res.length) state.turn.seen = 0;
   for (const r of res.slice(state.turn.seen)) {
-    if (manualTurns() && state.turn.armed && r.startT >= state.turn.armedAt - 0.3) {
-      state.turn.accepted.add(r.id);
-      if (r.outcome !== "lost") {
-        state.turn.armed = false;
-        rememberBallsOnMat();
-      }
+    if (r.outcome === "lost") {
+      logHardFrame("putt_lost", r.id);
+      continue;
     }
-    if (r.outcome === "lost") logHardFrame("putt_lost", r.id);
+    if (manualTurns() && state.turn.status === "playing" && r.startT >= state.turn.cooldownUntil) {
+      state.turn.accepted.add(r.id);
+      state.turn.cooldownUntil = r.endT + COOLDOWN_S;
+    }
   }
   state.turn.seen = res.length;
-}
-
-function armTurn() {
-  if (!state.game) {
-    showMessage(el.popup, "Pick the hole first (Hole setup, right).");
-    return;
-  }
-  const { round } = currentRound();
-  if (round.done) {
-    showMessage(el.popup, "Round over. Press New round to play again.");
-    return;
-  }
-  state.turn.armed = true;
-  state.turn.armedAt = state.mode === "webcam" ? performance.now() / 1000 : state.turn.lastSourceT;
-  state.turn.newBallSince = null;
-}
-
-/** Balls lying on the mat when a turn ends; a ball set down somewhere new starts the next turn. */
-function rememberBallsOnMat() {
-  const snap = state.game?.runner.snapshot;
-  state.turn.knownBalls = (snap?.balls ?? []).filter((b) => b.role !== "active").map((b) => b.p);
-  state.turn.newBallSince = null;
-}
-
-/** "New ball placed" mode: arm once a ball has rested somewhere new for a second. */
-function checkNewBall() {
-  const snap = state.game?.runner.snapshot;
-  if (!snap || snap.active) return;
-  const fresh = snap.balls.some(
-    (b) => b.role === "ready" && state.turn.knownBalls.every((k) => Math.hypot(k.x - b.p.x, k.y - b.p.y) > 3),
-  );
-  const now = performance.now();
-  if (!fresh) {
-    state.turn.newBallSince = null;
-    return;
-  }
-  state.turn.newBallSince ??= now;
-  if (now - state.turn.newBallSince > 1000) {
-    armTurn();
-    showMessage(el.popup, "New ball spotted, putt away!");
-  }
 }
 
 function renderStroke(puttId, who) {
@@ -471,30 +448,32 @@ async function analyzeStrokeFor(result, who) {
 
 function updateTurnBadge() {
   const badge = el.turnBadge;
-  el.startTurn.hidden = !manualTurns() || !state.game;
-  el.turnModeRow.hidden = !manualTurns() || !state.game;
-  if (!manualTurns() || !state.game || el.stageWrap.hidden) {
+  const show = manualTurns() && state.game && !el.stageWrap.hidden;
+  el.startTurn.hidden = !show || state.turn.status === "playing";
+  if (!show) {
     badge.hidden = true;
     return;
   }
   const { round } = currentRound();
+  if (round.done && state.turn.status === "playing") state.turn.status = "over";
   const name = round.next ? round.players[round.next.playerIdx] : "";
   let text;
   let cls = "";
-  if (round.done) text = "Round over. Press New round";
-  else if (state.turn.armed && state.game.runner.snapshot?.active) {
+  if (state.turn.status === "idle") text = "👍 Thumbs up to start the round";
+  else if (state.turn.status === "over") {
+    const w = round.winner;
+    text = `${w?.kind === "win" ? `${round.players[w.playerIdx]} wins!` : "It's a tie!"} 👍 for a new round`;
+  } else if (state.game.runner.snapshot?.active && sourceNow() >= state.turn.cooldownUntil) {
     text = `${name}: rolling…`;
     cls = "rolling";
-  } else if (state.turn.armed) {
-    text = `${name}: putt now!`;
+  } else if (sourceNow() < state.turn.cooldownUntil) text = `Next up: ${name}`;
+  else {
+    text = `${name}: your putt (${round.next.puttNo} of ${perPlayer})`;
     cls = "armed";
-  } else if (el.turnMode.value === "thumbs") text = `${name}: thumbs up 👍 when ready (or Enter)`;
-  else if (el.turnMode.value === "ball") text = `${name}: set your ball down (or press Enter)`;
-  else text = `Press Enter when ${name} is ready`;
+  }
   badge.textContent = text;
   badge.className = `turn-badge ${cls}`;
   badge.hidden = false;
-  el.startTurn.disabled = round.done || state.turn.armed;
 }
 
 function updateRound(force = false) {
@@ -517,6 +496,7 @@ function updateRound(force = false) {
       showPuttPopup(el.popup, l.entry, round.players[l.entry.playerIdx], perPlayer);
       state.lastPutt = l.result;
       el.replay.disabled = false;
+      el.stageReplay.hidden = false;
       analyzeStrokeFor(l.result, round.players[l.entry.playerIdx]);
     }
     else if (l.status === "lost") showMessage(el.popup, "Lost sight of the ball. That one doesn't count; putt again.");
@@ -817,9 +797,8 @@ function stopWebcam() {
 function liveExtras() {
   const live = state.mode !== "upload" && (state.webcam || state.live) && el.video.videoWidth;
   if (live) frameBuffer.maybeCapture(el.video, sourceNow());
-  const waiting = live && state.game && !state.turn.armed && !state.settingUp && !currentRound().round.done;
-  gesture.setActive(Boolean(waiting && el.turnMode.value === "thumbs"));
-  if (waiting && el.turnMode.value === "ball") checkNewBall();
+  // Thumbs-up is only watched for between rounds (cheap, and can't interrupt play).
+  gesture.setActive(Boolean(live && state.game && !state.settingUp && state.turn.status !== "playing"));
   // Hard frame: the putted ball has been out of sight for a moment mid-roll.
   const a = state.game?.runner.snapshot?.active;
   if (a && state.mode !== "upload") {
@@ -937,9 +916,9 @@ el.setupStart.addEventListener("click", () => startSetup(false));
 el.setupDraw.addEventListener("click", () => startSetup(true));
 el.setupManual.addEventListener("click", () => setSetupPhase("drag"));
 el.setupCancel.addEventListener("click", endSetup);
-el.startTurn.addEventListener("click", armTurn);
-el.turnMode.addEventListener("change", savePrefs);
+el.startTurn.addEventListener("click", () => startRound("button"));
 el.replay.addEventListener("click", replayLast);
+el.stageReplay.addEventListener("click", replayLast);
 el.replayClose.addEventListener("click", () => {
   state.replay?.stop();
   el.replayLayer.hidden = true;
@@ -967,7 +946,9 @@ el.redo.addEventListener("click", () => {
   const { round } = currentRound();
   if (round.lastCountedId === null) return;
   state.overrides = { ...state.overrides, [round.lastCountedId]: "void" };
-  state.turn.armed = false;
+  // Same player goes again; let the next putt count straight away.
+  if (state.turn.status === "over") state.turn.status = "playing";
+  state.turn.cooldownUntil = sourceNow();
   updateRound(true);
 });
 el.countHoled.addEventListener("click", () => {
@@ -978,8 +959,11 @@ el.countHoled.addEventListener("click", () => {
   updateRound(true);
 });
 el.newRound.addEventListener("click", () => {
-  resetRound();
-  showMessage(el.popup, `New round! ${players()[0]} is up first.`);
+  if (manualTurns()) startRound("button");
+  else {
+    resetRound();
+    showMessage(el.popup, `New round! ${players()[0]} is up first.`);
+  }
 });
 [el.p1, el.p2].forEach((i) =>
   i.addEventListener("input", () => {
@@ -991,9 +975,9 @@ el.pass.addEventListener("change", savePrefs);
 window.addEventListener("keydown", (e) => {
   if (e.key === "Escape" && state.settingUp) endSetup();
   const typing = ["INPUT", "SELECT", "TEXTAREA"].includes(document.activeElement?.tagName);
-  if (e.key === "Enter" && !typing && manualTurns() && !state.settingUp) {
+  if (e.key === "Enter" && !typing && manualTurns() && !state.settingUp && state.turn.status !== "playing") {
     e.preventDefault();
-    armTurn();
+    startRound("enter");
   }
 });
 

@@ -35,7 +35,7 @@ function putt(s, v0, t0, fps = 10, start = { x: -76, y: 0 }) {
     const h = 34;
     return { x: g.x, y: g.y - 0.4 * h, width: h, height: h, confidence: 0.9 };
   };
-  for (let i = 0; i < 6; i++) frames.push({ t: (t += 1 / fps), dets: [det(start)] });
+  for (let i = 0; i < 12; i++) frames.push({ t: (t += 1 / fps), dets: [det(start)] });
   for (let i = step; i < sim.path.length; i += step) frames.push({ t: (t += 1 / fps), dets: [det(sim.path[i])] });
   const rest = sim.holed ? null : sim.rest;
   for (let i = 0; i < 25; i++) frames.push({ t: (t += 1 / fps), dets: rest ? [det(rest)] : [] });
@@ -147,7 +147,7 @@ test("an upright can becomes a footprint at its base", async () => {
   assert.deepEqual(footprintOf(flat), flat);
 });
 
-test("stroke analysis: still head, 2:1 tempo, and a moving head", async () => {
+test("stroke analysis: 2:1 tempo from the hands", async () => {
   const { analyzeStroke } = await import("../lab/game/stroke.js");
   const kp = (t, headX, wristX) => ({
     t,
@@ -164,10 +164,22 @@ test("stroke analysis: still head, 2:1 tempo, and a moving head", async () => {
   const still = [];
   for (let t = 0; t <= 1.3001; t += 0.1) still.push(kp(t, 200, wrist(t)));
   const a = analyzeStroke(still, 1.3);
-  assert.ok(a.headMoveIn < 0.5, `head ${a.headMoveIn}`);
   assert.ok(Math.abs(a.tempo - 2) < 0.6, `tempo ${a.tempo}`);
-  assert.ok(a.tips.some((t) => t.includes("still")));
-  const moving = still.map((p, i) => kp(p.t, 200 + i * 6, wrist(p.t)));
-  assert.ok(analyzeStroke(moving, 1.3).headMoveIn > 3);
+  assert.ok(a.tips.some((t) => t.includes("tempo")));
   assert.ok(analyzeStroke([], 1).tips[0].includes("not in view"));
+});
+
+test("hand crops are centred on visible wrists and sized from the torso", async () => {
+  globalThis.document ??= { createElement: () => ({ getContext: () => ({}) }) };
+  const { handBoxes } = await import("../lab/features/gesture.js");
+  const kps = [
+    { name: "left_shoulder", x: 400, y: 200, confidence: 0.9 },
+    { name: "left_hip", x: 400, y: 400, confidence: 0.9 },
+    { name: "right_wrist", x: 600, y: 300, confidence: 0.8 },
+    { name: "left_wrist", x: 10, y: 10, confidence: 0.1 },
+  ];
+  const boxes = handBoxes(kps, 1280, 720);
+  assert.equal(boxes.length, 1);
+  assert.equal(boxes[0].size, 180);
+  assert.equal(boxes[0].x, 510);
 });

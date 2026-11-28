@@ -7,6 +7,13 @@ import { groundPoint } from "./setup.js";
 /** Detections below this are ignored entirely; between this and minConfidence they can only keep a putt going. */
 export const TRACK_FLOOR = 0.25;
 
+/**
+ * What counts as a real putt in this game: the ball sat still for half a second, then rolled
+ * toward the target (within ~70°) and travelled at least 6 in. Dragging a ball back to the
+ * putting spot, carrying it, or nudging it to line up doesn't count.
+ */
+export const PUTT_RULES = { requireTowardHole: true, towardCos: 0.34, minRestS: 0.5, minTravel: 6 };
+
 export class GameRunner {
   /** @param {{calibration:any, hole:any}} setup */
   constructor(setup, { minConfidence = 0.5 } = {}) {
@@ -16,7 +23,7 @@ export class GameRunner {
   }
 
   reset() {
-    this.engine = new GameEngine(this.setup.hole, { rolls: 0, tuning: { minConfidence: this.minConfidence } });
+    this.engine = new GameEngine(this.setup.hole, { rolls: 0, tuning: { ...PUTT_RULES, minConfidence: this.minConfidence } });
     this.lastT = -Infinity;
     this.snapshot = null;
     this.results = [];

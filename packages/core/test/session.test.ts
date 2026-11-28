@@ -156,3 +156,32 @@ test("low-confidence detections can't start a putt but keep one going", () => {
   assert.equal(results.length, 1);
   assert.equal(results[0]!.outcome, "missed");
 });
+
+const strict = { requireTowardHole: true, minRestS: 0.4, minTravel: 6 };
+
+test("dragging a ball back toward the putting spot is not a putt", () => {
+  // Ball sits near the hole, then is dragged back (away from the hole) to the tee.
+  const frames: FrameInput[] = [];
+  let t = 1;
+  const from = { x: 24, y: 20 };
+  for (let i = 0; i < 20; i++) frames.push({ t: (t += 0.1), balls: [{ p: from, confidence: 0.9 }] });
+  for (let i = 1; i <= 15; i++) frames.push({ t: (t += 0.1), balls: [{ p: { x: 24, y: 20 + (TEE.y - 20) * (i / 15) }, confidence: 0.9 }] });
+  for (let i = 0; i < 20; i++) frames.push({ t: (t += 0.1), balls: [{ p: TEE, confidence: 0.9 }] });
+  const { events } = run(new PuttSession(hole, strict), frames);
+  assert.ok(!events.some((e) => e.type === "putt_started"));
+});
+
+test("a ball that is set down and putted right away needs to settle first; then it counts", () => {
+  const p = synthPutt({ hole, v0: { x: 0, y: -speedForDistance(D - 20) }, fps: 10, jitter: 0.03, preS: 1 });
+  const { results } = run(new PuttSession(hole, strict), p.frames);
+  assert.equal(results.length, 1);
+  const tooSoon = synthPutt({ hole, v0: { x: 0, y: -speedForDistance(D - 20) }, fps: 10, jitter: 0.03, preS: 0.2 });
+  assert.equal(run(new PuttSession(hole, strict), tooSoon.frames).results.length, 0);
+});
+
+test("a small nudge toward the hole is not a putt", () => {
+  for (const inches of [3, 5]) {
+    const p = synthPutt({ hole, v0: { x: 0, y: -speedForDistance(inches) }, fps: 30, jitter: 0.02, preS: 1 });
+    assert.equal(run(new PuttSession(hole, strict), p.frames).results.length, 0, `${inches} in nudge`);
+  }
+});

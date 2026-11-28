@@ -20,6 +20,14 @@ export interface SessionTuning {
   /** Ball must also have moved this far from where it rested (filters detector jitter). */
   startDisplacement: number; // inches
   minStartSamples: number;
+  /** The ball must have sat still this long before it can be putted (s). A ball being dragged never qualifies. */
+  minRestS: number;
+  /** Only count a putt that starts rolling toward the hole (ignores dragging a ball back, etc.). */
+  requireTowardHole: boolean;
+  /** "Toward": cosine of the largest allowed angle between the roll and the line to the hole (0.34 ≈ 70°). */
+  towardCos: number;
+  /** A "putt" that travels less than this is a nudge, not a putt (inches). */
+  minTravel: number;
   stopSpeed: number; // in/s
   stopHoldS: number;
   /** How long the active ball may go unseen before the putt is wrapped up (s). */
@@ -46,6 +54,10 @@ export const DEFAULT_TUNING: SessionTuning = {
   startSpeed: 8,
   startDisplacement: 0.75,
   minStartSamples: 4,
+  minRestS: 0.3,
+  requireTowardHole: false,
+  towardCos: 0.34,
+  minTravel: 0,
   stopSpeed: 3,
   stopHoldS: 0.3,
   missToleranceS: 0.9,
@@ -118,10 +130,13 @@ export interface SessionSnapshot {
 
 export type SessionEvent =
   | { type: "putt_started"; id: number; t: number; start: Vec2; speed: number }
-  | { type: "putt_cancelled"; id: number; t: number; reason: "reversal" }
+  | { type: "putt_cancelled"; id: number; t: number; reason: "reversal" | "nudge" }
   | { type: "putt_finished"; result: PuttResult };
 
 interface Candidate {
+  /** When it most recently settled (null while it's being moved around). */
+  restSince: number | null;
+  lastSlowT: number;
   samples: Sample[];
   lastT: number;
   restPos: Vec2;
@@ -254,7 +269,7 @@ export class PuttSession {
       }
     }
     for (const { p } of unclaimed) {
-      this.candidates.push({ samples: [{ t: frame.t, p }], lastT: frame.t, restPos: p });
+      this.candidates.push({ samples: [{ t: frame.t, p }], lastT: frame.t, restPos: p, restSince: frame.t, lastSlowT: frame.t });
     }
     this.candidates = this.candidates.filter((c) => frame.t - c.lastT <= tu.candidateTtlS);
 
@@ -262,7 +277,15 @@ export class PuttSession {
     for (const c of [...this.candidates]) {
       const k = fitVelocity(c.samples);
       if (!k) continue;
-      if (k.speed < tu.stopSpeed) c.restPos = k.p;
+      if (k.speed < tu.stopSpeed) {
+        c.restPos = k.p;
+        c.restSince ??= frame.t;
+        c.lastSlowT = frame.t;
+      }
+      const restedFor = c.restSince === null ? 0 : c.lastSlowT - c.restSince;
+      const toHole = sub(this.hole.center, c.restPos);
+      const towardOk =
+        !tu.requireTowardHole || dot(k.v, toHole) >= tu.towardCos * Math.hypot(k.v.x, k.v.y) * Math.hypot(toHole.x, toHole.y);
       // A retired ball that's been knocked away is a normal ball again.
       this.retired = this.retired.filter((r) => !(dist(r.p, c.restPos) < tu.knockDist) || dist(k.p, r.p) < tu.knockDist);
       if (
@@ -270,12 +293,17 @@ export class PuttSession {
         k.speed > tu.startSpeed &&
         c.samples.length >= tu.minStartSamples &&
         dist(k.p, c.restPos) > tu.startDisplacement &&
+        restedFor >= tu.minRestS &&
+        towardOk &&
         inRect(c.restPos, this.hole.teeZone, 1) &&
         !this.isRetiredSpot(c.restPos)
       ) {
         this.startPutt(c, k.speed, k.v, frame.t, events);
         this.candidates = this.candidates.filter((x) => x !== c);
+        continue;
       }
+      // Moving without qualifying as a putt (dragged, carried, rolled back): it has to settle again first.
+      if (k.speed > tu.startSpeed && dist(k.p, c.restPos) > tu.startDisplacement) c.restSince = null;
     }
 
     this.retired = this.retired.filter((r) => frame.t - r.at < 3600);
@@ -364,6 +392,19 @@ export class PuttSession {
 
   private finish(outcome: Outcome, t: number, rest: Vec2, events: SessionEvent[]): void {
     const a = this.active!;
+    if (outcome !== "holed" && this.tuning.minTravel > 0) {
+      let travel = 0;
+      for (let i = 1; i < a.samples.length; i++) travel += dist(a.samples[i - 1]!.p, a.samples[i]!.p);
+      travel = Math.max(travel, dist(a.start, rest));
+      if (travel < this.tuning.minTravel) {
+        // A nudge (lining the ball up), not a putt.
+        this.active = null;
+        this.phase = "waiting";
+        this.strokes = Math.max(0, this.strokes - 1);
+        events.push({ type: "putt_cancelled", id: a.id, t, reason: "nudge" });
+        return;
+      }
+    }
     const finalDistance = outcome === "holed" ? 0 : this.edgeDist(rest);
     const dir = norm(sub(this.hole.center, a.start));
     const along = dot(sub(rest, this.hole.center), dir);

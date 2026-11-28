@@ -95,6 +95,7 @@
               <button id="setup-cancel" type="button">Cancel</button>
             </div>
             <div id="turn-badge" class="turn-badge" hidden></div>
+            <button id="stage-replay" class="stage-replay" type="button" hidden>▶ Replay putt</button>
             <div id="popup" class="popup" hidden></div>
             <div id="replay-layer" class="replay-layer" hidden>
               <canvas id="replay-canvas"></canvas>
@@ -117,14 +118,7 @@
         <div class="card">
           <h2>Scorecard</h2>
           <div id="scorecard"></div>
-          <button id="start-turn" class="primary big-button" type="button" hidden>Start turn <kbd>Enter</kbd></button>
-          <label id="turn-mode-row" hidden>Start the next turn when
-            <select id="turn-mode">
-              <option value="enter">I press Enter</option>
-              <option value="thumbs">The player gives a thumbs up 👍</option>
-              <option value="ball">A new ball is set down</option>
-            </select>
-          </label>
+          <button id="start-turn" class="primary big-button" type="button" hidden>Start round 👍 <kbd>Enter</kbd></button>
           <div class="buttons">
             <button id="redo" type="button" title="Doesn't count the last putt, so the same player goes again">Redo last putt</button>
             <button id="count-holed" type="button">Count last as holed</button>
@@ -135,7 +129,7 @@
             <label>Player 1 <input id="p1" value="Player 1" maxlength="20" /></label>
             <label>Player 2 <input id="p2" value="Player 2" maxlength="20" /></label>
           </div>
-          <p class="hint">Players take turns, 3 putts each. Press <kbd>Enter</kbd> when the next player is ready; only the putt after that counts. Lowest total distance to the hole wins.</p>
+          <p class="hint">Give a thumbs up to the camera (or press <kbd>Enter</kbd>) to start a round. Players take turns automatically, 3 putts each: a putt counts when a still ball rolls toward the target. Fetching or dragging balls back is ignored. Lowest total distance wins.</p>
         </div>
 
         <div class="card">
@@ -157,8 +151,8 @@
         </div>
         <div class="card">
           <h2>Stroke analysis</h2>
-          <label class="check"><input id="stroke-on" type="checkbox" checked /> Check each stroke with body keypoints</label>
-          <div id="stroke" class="stroke"><p class="hint">After a putt, tips about head movement and tempo show here. The camera needs to see the player's upper body.</p></div>
+          <label class="check"><input id="stroke-on" type="checkbox" checked /> Measure stroke tempo with hand keypoints</label>
+          <div id="stroke" class="stroke"><p class="hint">After each putt: backswing time vs. follow-through time (good putters are around 2 : 1). The camera needs to see the player's hands.</p></div>
         </div>
 
         <div class="card">
