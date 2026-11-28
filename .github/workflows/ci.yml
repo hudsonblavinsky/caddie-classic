@@ -1,0 +1,42 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  typescript:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      # No lockfile is committed yet: the first CI run resolves versions. Commit pnpm-lock.yaml
+      # from a local `pnpm install`, then switch this to --frozen-lockfile.
+      - run: pnpm install --no-frozen-lockfile
+      - run: pnpm typecheck
+      - run: pnpm test
+      - run: pnpm --filter @caddie/booth build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: booth-dist
+          path: apps/booth/dist
+
+  agent:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: agent
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      # Tests cover the protocol and detection parsing, which don't need `inference` or a GPU.
+      - run: pip install pytest numpy ruff
+      - run: ruff check caddie_agent tests
+      - run: PYTHONPATH=. pytest -q

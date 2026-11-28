@@ -1,0 +1,18 @@
+{
+  "name": "@caddie/core",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Pure game logic for The Caddie Classic: geometry, physics, odds, routes, active-ball tracking, scoring.",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "test": "node --test \"test/**/*.test.ts\"",
+    "typecheck": "tsc -p tsconfig.json"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "typescript": "^5.9.0"
+  }
+}

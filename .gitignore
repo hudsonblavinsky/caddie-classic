@@ -1,0 +1,19 @@
+node_modules/
+dist/
+.vite/
+*.log
+.env
+.env.*
+!.env.example
+.vercel/
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+agent/config.local.toml
+
+# Booth data (recordings, local queue)
+recordings/
+*.sqlite
+.DS_Store
