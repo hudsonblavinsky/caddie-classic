@@ -1,5 +1,5 @@
 // Upload source: sample frames from a local video and run the ball model on each through /api/detect.
-import { AuthError, detectFrame } from "../api.js";
+import { detectFrame } from "../api.js";
 import { FrameSampler } from "../sampler.js";
 
 export const MAX_FRAMES = 1200;
@@ -16,7 +16,7 @@ export function plannedTimes(duration, fps) {
  * Runs the model over `samples` (pre-built with t and dets:null), filling in dets.
  * @returns {Promise<{errors:number, fatal:Error|null, apiMs:number[]}>}
  */
-export async function processVideo({ url, samples, model, passcode, signal, onProgress }) {
+export async function processVideo({ url, samples, model, signal, onProgress }) {
   const sampler = new FrameSampler(url, { maxWidth: 1280, quality: 0.85 });
   let inFlight = 0;
   let finished = 0;
@@ -35,7 +35,7 @@ export async function processVideo({ url, samples, model, passcode, signal, onPr
       const image = await sampler.frameAt(sample.t);
       inFlight++;
       pending.push(
-        detectFrame({ image, model, t: sample.t, passcode, signal })
+        detectFrame({ image, model, t: sample.t, signal })
           .then((r) => {
             apiMs.push(r.ms);
             sample.dets = r.predictions.map((p) => ({
@@ -48,7 +48,6 @@ export async function processVideo({ url, samples, model, passcode, signal, onPr
           })
           .catch((e) => {
             if (e.name === "AbortError") return;
-            if (e instanceof AuthError) fatal = e;
             sample.error = e.message;
             errors++;
           })

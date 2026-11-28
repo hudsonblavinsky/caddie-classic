@@ -13,11 +13,6 @@ export default async function handler(req, res) {
     return res.status(405).json({ error: "POST only" });
   }
 
-  const passcode = process.env.LAB_PASSCODE;
-  if (passcode && req.headers["x-lab-passcode"] !== passcode) {
-    return res.status(401).json({ error: "Wrong or missing passcode" });
-  }
-
   const apiKey = process.env.ROBOFLOW_API_KEY;
   if (!apiKey) return res.status(500).json({ error: "Server is missing ROBOFLOW_API_KEY" });
 

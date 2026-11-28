@@ -1,7 +1,7 @@
 // Webcam source: the browser's camera, with frames sent to the ball model as fast as the
 // round trip allows (a few per second). Results are delivered in capture order so the game
 // engine always sees time moving forward.
-import { AuthError, detectFrame } from "../api.js";
+import { detectFrame } from "../api.js";
 
 export async function listCameras() {
   if (!navigator.mediaDevices?.enumerateDevices) return [];
@@ -29,7 +29,7 @@ export class OrderedDelivery {
 
 export class WebcamSource {
   /**
-   * @param {{video:HTMLVideoElement, model:string, passcode:string, maxInFlight?:number, maxFps?:number,
+   * @param {{video:HTMLVideoElement, model:string, maxInFlight?:number, maxFps?:number,
    *          onDetections:(r:{t:number, dets:any[]})=>void, onStatus:(s:string, level?:string)=>void,
    *          onStats?:(s:{fps:number, lagS:number})=>void}} o
    */
@@ -116,7 +116,7 @@ export class WebcamSource {
     const t = capturedAt / 1000;
     const inv = 1 / scale;
     this.inFlight++;
-    detectFrame({ image, model: this.o.model, t, passcode: this.o.passcode })
+    detectFrame({ image, model: this.o.model, t })
       .then((r) => {
         const dets = r.predictions.map((p) => ({ x: p.x * inv, y: p.y * inv, width: p.width * inv, height: p.height * inv, confidence: p.confidence }));
         this.done.push(performance.now());
@@ -126,10 +126,7 @@ export class WebcamSource {
       })
       .catch((e) => {
         this.delivery.put(seq, null);
-        if (e instanceof AuthError) {
-          this.running = false;
-          this.o.onStatus("Wrong passcode. Check it (top right) and start the camera again.", "bad");
-        } else this.o.onStatus(`Model: ${e.message}`, "warn");
+        this.o.onStatus(`Model: ${e.message}`, "warn");
       })
       .finally(() => {
         this.inFlight--;

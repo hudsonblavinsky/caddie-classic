@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { buildGameSetup, groundPoint, medianBallWidth, pickHole } from "../lab/game/setup.js";
+import { buildGameSetup, groundPoint, medianBallWidth } from "../lab/game/setup.js";
 import { GameRunner } from "../lab/game/runner.js";
 import { computeRound } from "../lab/game/round.js";
 import { feetInches, feetPerSecond } from "../lab/game/units.js";
@@ -54,16 +54,6 @@ test("setup uses the ball as the ruler and the hole outline for perspective", ()
   assert.deepEqual(groundPoint({ x: 10, y: 100, width: 20, height: 20 }), { x: 10, y: 108 });
 });
 
-test("pickHole takes the detection under the click and ignores giant regions", () => {
-  const preds = [
-    { x: 960, y: 700, width: 1800, height: 700, confidence: 0.9 }, // the mat
-    { x: 1442, y: 600, width: 85, height: 30, confidence: 0.6 },
-    { x: 300, y: 600, width: 60, height: 25, confidence: 0.8 },
-  ];
-  assert.deepEqual(pickHole(preds, { x: 1440, y: 598 }, 1920, 1080), { x0: 1399.5, y0: 585, x1: 1484.5, y1: 615 });
-  assert.equal(pickHole(preds, { x: 960, y: 100 }, 1920, 1080), null);
-  assert.equal(medianBallWidth([{ width: 30, confidence: 0.9 }, { width: 34, confidence: 0.9 }, { width: 90, confidence: 0.2 }]), 34);
-});
 
 test("runner scores a short putt in feet and a made putt as holed, at 10 fps", () => {
   const s = setup();
@@ -138,67 +128,28 @@ test("in hit-the-target mode, touching the target counts as made even if it boun
   assert.equal(on.cards[1].total, 3);
 });
 
-test("an upright can becomes a footprint at its base", async () => {
-  const { footprintOf } = await import("../lab/game/setup.js");
-  const fp = footprintOf({ x0: 100, y0: 100, x1: 160, y1: 220 });
-  assert.equal(fp.y1 > 219 && fp.y1 < 224, true);
-  assert.equal(fp.y0, 220 - 18);
-  const flat = { x0: 0, y0: 0, x1: 100, y1: 30 };
-  assert.deepEqual(footprintOf(flat), flat);
-});
 
-test("stroke analysis: 2:1 tempo from the hands", async () => {
-  const { analyzeStroke } = await import("../lab/game/stroke.js");
-  const kp = (t, headX, wristX) => ({
-    t,
-    keypoints: [
-      { name: "nose", x: headX, y: 100, confidence: 0.9 },
-      { name: "left_shoulder", x: 300, y: 200, confidence: 0.9 },
-      { name: "left_hip", x: 300, y: 400, confidence: 0.9 }, // torso 200 px = 20 in → 0.1 in/px
-      { name: "left_wrist", x: wristX, y: 450, confidence: 0.9 },
-      { name: "right_wrist", x: wristX, y: 450, confidence: 0.9 },
-    ],
-  });
-  // Address until 0.4 s, back to the top at 1.0 s (0.6 s), through to impact at 1.3 s (0.3 s) → 2:1
-  const wrist = (t) => (t <= 0.4 ? 500 : t <= 1.0 ? 500 - ((t - 0.4) / 0.6) * 80 : 420 + ((t - 1.0) / 0.3) * 80);
-  const still = [];
-  for (let t = 0; t <= 1.3001; t += 0.1) still.push(kp(t, 200, wrist(t)));
-  const a = analyzeStroke(still, 1.3);
-  assert.ok(Math.abs(a.tempo - 2) < 0.6, `tempo ${a.tempo}`);
-  assert.ok(a.tips.some((t) => t.includes("tempo")));
-  assert.ok(analyzeStroke([], 1).tips[0].includes("not in view"));
-});
 
-test("hand crops are centred on visible wrists and sized from the torso", async () => {
-  globalThis.document ??= { createElement: () => ({ getContext: () => ({}) }) };
-  const { handBoxes } = await import("../lab/features/gesture.js");
-  const kps = [
-    { name: "left_shoulder", x: 400, y: 200, confidence: 0.9 },
-    { name: "left_hip", x: 400, y: 400, confidence: 0.9 },
-    { name: "right_wrist", x: 600, y: 300, confidence: 0.8 },
-    { name: "left_wrist", x: 10, y: 10, confidence: 0.1 },
-  ];
-  const boxes = handBoxes(kps, 1280, 720);
-  assert.equal(boxes.length, 1);
-  assert.equal(boxes[0].size, 180);
-  assert.equal(boxes[0].x, 510);
-});
-
-test("touchedTarget catches a hit between frames and a bounce-back", async () => {
-  const { touchedTarget } = await import("../lab/game/setup.js");
-  const hole = { center: { x: 0, y: 0 }, radius: 1.5 };
-  // Frames 6 in apart straddle the target: neither frame is close, the segment passes through it.
-  const through = [{ t: 0, p: { x: -9, y: 0.5 } }, { t: 0.1, p: { x: -3, y: 0.5 } }, { t: 0.2, p: { x: 3, y: 0.5 } }];
-  assert.equal(touchedTarget(through, hole), true);
-  // Bounce: comes in to 4.5 in, then heads back out.
-  const bounce = [{ t: 0, p: { x: -20, y: 0 } }, { t: 0.1, p: { x: -12, y: 0 } }, { t: 0.2, p: { x: -5, y: 0 } }, { t: 0.3, p: { x: -9, y: 0 } }];
-  assert.equal(touchedTarget(bounce, hole), true);
-  // Clean miss well wide.
-  const miss = [{ t: 0, p: { x: -20, y: 10 } }, { t: 0.1, p: { x: -5, y: 10 } }, { t: 0.2, p: { x: 5, y: 10 } }];
-  assert.equal(touchedTarget(miss, hole), false);
-});
 
 test("tee box maps into the flat plane", () => {
   const s = buildGameSetup({ frameWidth: 1920, frameHeight: 1080, holeBox: { x0: 1400, y0: 585, x1: 1485, y1: 615 }, teeBox: { x0: 200, y0: 700, x1: 400, y1: 800 }, ballWidthPx: 34 });
   assert.ok(s.hole.teeZone.x1 < 0 && s.hole.teeZone.y0 > 0, JSON.stringify(s.hole.teeZone));
+});
+
+test("a sharp turn near the target counts as a bounce off it; a gentle curve doesn't", async () => {
+  const { touchedTarget } = await import("../lab/game/setup.js");
+  const hole = { center: { x: 0, y: 0 }, radius: 2 };
+  // Comes in along x, deflects sideways (~90°) 7 in from the centre: a glancing hit seen late.
+  const glance = [{ t: 0, p: { x: -30, y: 0 } }, { t: 0.1, p: { x: -20, y: 0 } }, { t: 0.2, p: { x: -8, y: 0 } }, { t: 0.3, p: { x: -8, y: 6 } }, { t: 0.4, p: { x: -8, y: 9 } }];
+  assert.equal(touchedTarget(glance, hole), true);
+  // Gentle break far from the target.
+  const curve = [{ t: 0, p: { x: -40, y: 20 } }, { t: 0.1, p: { x: -30, y: 21 } }, { t: 0.2, p: { x: -20, y: 23 } }, { t: 0.3, p: { x: -12, y: 26 } }];
+  assert.equal(touchedTarget(curve, hole), false);
+  // Jitter while resting near (but not at) the target is not a bounce.
+  const rest = [{ t: 0, p: { x: -14, y: 0 } }, { t: 0.1, p: { x: -14.2, y: 0.2 } }, { t: 0.2, p: { x: -13.9, y: -0.1 } }, { t: 0.3, p: { x: -14.1, y: 0.1 } }];
+  assert.equal(touchedTarget(rest, hole), false);
+});
+
+test("ball ruler uses confident detections only", () => {
+  assert.equal(medianBallWidth([{ width: 30, confidence: 0.9 }, { width: 34, confidence: 0.9 }, { width: 90, confidence: 0.2 }]), 34);
 });

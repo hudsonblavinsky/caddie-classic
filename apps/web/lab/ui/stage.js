@@ -175,7 +175,7 @@ export function drawRawDets(ctx, video, dets, minConfidence) {
 }
 
 /** Setup mode: the click point and/or the box being dragged around the hole. */
-export function drawSetupMarks(ctx, video, { click, box, hole }) {
+export function drawSetupMarks(ctx, video, { click = null, box = null, hole = null }) {
   const { s, ox, oy } = contentRect(video);
   const px = (p) => ({ x: ox + p.x * s, y: oy + p.y * s });
   if (hole) {

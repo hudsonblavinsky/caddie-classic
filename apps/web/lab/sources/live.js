@@ -2,10 +2,10 @@
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-async function post(path, body, passcode) {
+async function post(path, body) {
   const res = await fetch(path, {
     method: "POST",
-    headers: { "Content-Type": "application/json", "x-lab-passcode": passcode },
+    headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
   });
   const data = await res.json().catch(() => ({}));
@@ -13,8 +13,8 @@ async function post(path, body, passcode) {
   return data;
 }
 
-export async function listStreamJobs(passcode) {
-  const res = await fetch("/api/stream/jobs", { headers: { "x-lab-passcode": passcode } });
+export async function listStreamJobs() {
+  const res = await fetch("/api/stream/jobs");
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
   return data.jobs;
@@ -75,7 +75,7 @@ async function playWhep(whepUrl, video) {
 
 export class LiveStream {
   /**
-   * @param {{jobId:string, passcode:string, video:HTMLVideoElement, imageOutput?:string, ballOutput?:string,
+   * @param {{jobId:string, video:HTMLVideoElement, imageOutput?:string, ballOutput?:string,
    *          onDetections:(r:ReturnType<typeof parseStreamResult>)=>void, onStatus:(s:string, level?:string)=>void}} opts
    */
   constructor(opts) {
@@ -107,7 +107,7 @@ export class LiveStream {
 
   async connectVideo() {
     try {
-      const g = await post("/api/stream/watch", { jobId: this.o.jobId, output: this.o.imageOutput }, this.o.passcode);
+      const g = await post("/api/stream/watch", { jobId: this.o.jobId, output: this.o.imageOutput });
       if (!g.whepUrl) throw new Error("Roboflow didn't return a video link for this job");
       this.whepUrl = g.whepUrl;
       this.pc?.close();
@@ -125,7 +125,7 @@ export class LiveStream {
   }
 
   async renewWatch() {
-    const g = await post("/api/stream/watch", { jobId: this.o.jobId, output: this.o.imageOutput }, this.o.passcode);
+    const g = await post("/api/stream/watch", { jobId: this.o.jobId, output: this.o.imageOutput });
     if (g.whepUrl && g.whepUrl !== this.whepUrl) await this.connectVideo();
   }
 
@@ -133,7 +133,7 @@ export class LiveStream {
     if (this.stopped) return;
     let g;
     try {
-      g = await post("/api/stream/subscribe", { jobId: this.o.jobId }, this.o.passcode);
+      g = await post("/api/stream/subscribe", { jobId: this.o.jobId });
     } catch (e) {
       this.o.onStatus(`Results: ${e.message}`, "bad");
       this.resubTimer = setTimeout(() => this.connectResults(Math.min(10000, backoff * 2)), backoff);

@@ -1,4 +1,4 @@
-# The Caddie Classic
+# RoboGolf (The Caddie Classic)
 
 A conference-booth putting game that shows off Roboflow. An overhead camera watches a putting mat; a Roboflow
 Workflow (RF-DETR ball detector → ByteTrack → Velocity) finds and tracks the ball; the app turns it into a
@@ -40,21 +40,19 @@ python -m caddie_agent --source 0                       # or a video file
 | Workflow | `caddie-classic-putt-tracker-1795630911678` (output `ball`) |
 | Ball model | `caddie-classic-putting-2-rfdetr-nas-t1--7e23f6` (v3 candidate: `caddie-classic-putting-3-rfdetr-nas-t1--79e298`) |
 
-## Web app (caddie-classic.vercel.app)
+## Web app: RoboGolf (caddie-classic.vercel.app)
 
-`apps/web` is the game as a web page, with two video sources:
+`apps/web` is the game as a web page. Video sources: **Webcam** (default; frames go to `/api/detect` a few times a
+second), **Upload a video**, and **Phone stream** (a Roboflow Cloud Streaming job; WHEP video + results WebSocket).
 
-- **Upload a video:** frames are sampled in the browser and sent one by one through `/api/detect` to the ball-detection
-  Workflow (v2 or v3 model). Good for testing; not real time.
-- **Live camera:** a Roboflow Cloud Streaming job (e.g. a phone streaming over RTMP with Larix, running the Putt Tracker
-  Workflow). The page plays the job's annotated video over WHEP (`/api/stream/watch`, renewed every 30 s) and reads ball
-  results from the job's live results WebSocket (`/api/stream/subscribe` hands the browser a 10-minute results-only token).
-
-Both feed the same game: staff set up the hole by clicking the mat corners (plus its size in feet), the hole centre and
-edge, and the tee; `packages/core` (compiled into `apps/web/lab/core` by `node scripts/build-web-core.mjs`) turns pixels
-into inches, tracks the putted ball and measures speed and final distance. Two players alternate 3 putts each; lowest
-total distance to the hole wins. The Roboflow key lives only in Vercel env (`ROBOFLOW_API_KEY`); `LAB_PASSCODE` gates
-the API.
+- **Setup:** drag a box around the hole, then around the tee. The golf ball's size (1.68 in) is the ruler.
+- **Turns:** a putt counts when a ball resting in the tee box rolls out of it. The last ball stays labelled until a
+  new ball is placed in the tee box, which means the next player is up. 2 players × 3 putts; lowest total distance
+  wins. A ball that touches, drops into or bounces off the hole counts as made (checked between frames, plus
+  sharp-turn detection).
+- **Auto-learning:** frames where the ball was lost go to Roboflow Vision Events via a Workflow.
+- Game logic is `packages/core`, compiled into `apps/web/lab/core` by `node scripts/build-web-core.mjs`.
+  The Roboflow key lives only in Vercel env (`ROBOFLOW_API_KEY`).
 
 ## Status
 

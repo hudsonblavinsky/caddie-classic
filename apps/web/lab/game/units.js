@@ -18,3 +18,14 @@ export function feetPerSecond(ips) {
 }
 
 export const feetToInches = (ft) => ft * 12;
+
+/** Compact form for the scorecard: 22 → "1′ 10″", 7 → "7″", 24 → "2′". */
+export function feetInchesShort(inches) {
+  if (!Number.isFinite(inches)) return "—";
+  const total = Math.max(0, Math.round(inches));
+  const ft = Math.floor(total / 12);
+  const inch = total % 12;
+  if (ft === 0) return `${inch}″`;
+  if (inch === 0) return `${ft}′`;
+  return `${ft}′ ${inch}″`;
+}

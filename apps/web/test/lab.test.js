@@ -44,19 +44,17 @@ function mockRes() {
   };
 }
 
-test("detect route enforces passcode, model and image", async () => {
+test("detect route checks model and image", async () => {
   process.env.ROBOFLOW_API_KEY = "k";
-  process.env.LAB_PASSCODE = "putt";
   let res = mockRes();
   await handler({ method: "POST", headers: {}, body: {} }, res);
-  assert.equal(res.statusCode, 401);
+  assert.equal(res.statusCode, 400);
   res = mockRes();
-  await handler({ method: "POST", headers: { "x-lab-passcode": "putt" }, body: { image: "x".repeat(200), model: "nope" } }, res);
+  await handler({ method: "POST", headers: {}, body: { image: "x".repeat(200), model: "nope" } }, res);
   assert.equal(res.statusCode, 400);
   res = mockRes();
   await handler({ method: "GET", headers: {}, body: {} }, res);
   assert.equal(res.statusCode, 405);
-  delete process.env.LAB_PASSCODE;
 });
 
 test("tracker links a moving ball and ignores a far-away second ball", () => {

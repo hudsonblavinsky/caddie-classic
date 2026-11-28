@@ -3,7 +3,7 @@
 import { postJson } from "./post.js";
 
 export class HardFrameLogger {
-  /** @param {{passcode:()=>string, onSent?:(n:number)=>void, onError?:(m:string)=>void, minGapMs?:number, maxPerSession?:number}} o */
+  /** @param {{onSent?:(n:number)=>void, onError?:(m:string)=>void, minGapMs?:number, maxPerSession?:number}} o */
   constructor(o) {
     this.o = { minGapMs: 5000, maxPerSession: 60, ...o };
     this.enabled = true;
@@ -22,7 +22,7 @@ export class HardFrameLogger {
     this.loggedKeys.add(key);
     this.lastAt = now;
     try {
-      await postJson("/api/log-frame", { ...payload, puttId: String(payload.puttId ?? "") }, this.o.passcode());
+      await postJson("/api/log-frame", { ...payload, puttId: String(payload.puttId ?? "") });
       this.sent++;
       this.o.onSent?.(this.sent);
       return true;

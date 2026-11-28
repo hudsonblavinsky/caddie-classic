@@ -67,28 +67,6 @@ export function buildGameSetup(s) {
   return { calibration, hole, holeBox: box, teeBox, scaleFrom: ballPx ? "ball" : "hole", inchesPerPx: k };
 }
 
-/**
- * Choose the detected hole nearest the click. Prefers boxes containing the click; ignores
- * anything bigger than a third of the frame (that's the mat or the floor, not a hole).
- * @param {{x:number,y:number,width:number,height:number,confidence:number}[]} preds centre-format boxes
- */
-export function pickHole(preds, click, frameWidth, frameHeight) {
-  const boxes = preds
-    .map((p) => ({ x0: p.x - p.width / 2, y0: p.y - p.height / 2, x1: p.x + p.width / 2, y1: p.y + p.height / 2, p }))
-    .filter((b) => (b.x1 - b.x0) * (b.y1 - b.y0) < (frameWidth * frameHeight) / 3);
-  if (!boxes.length) return null;
-  const pad = Math.max(frameWidth, frameHeight) * 0.02;
-  const score = (b) => {
-    const inside = click.x >= b.x0 - pad && click.x <= b.x1 + pad && click.y >= b.y0 - pad && click.y <= b.y1 + pad;
-    const d = Math.hypot(click.x - (b.x0 + b.x1) / 2, click.y - (b.y0 + b.y1) / 2);
-    return (inside ? 0 : 1e6) + d;
-  };
-  const best = boxes.sort((a, b) => score(a) - score(b))[0];
-  const maxDist = Math.max(frameWidth, frameHeight) * 0.12;
-  const inside = score(best) < 1e6;
-  if (!inside && Math.hypot(click.x - (best.x0 + best.x1) / 2, click.y - (best.y0 + best.y1) / 2) > maxDist) return null;
-  return { x0: best.x0, y0: best.y0, x1: best.x1, y1: best.y1 };
-}
 
 /** Median width of the balls the model is sure about, to use as the ruler. */
 export function medianBallWidth(dets, minConfidence = 0.5) {
@@ -103,29 +81,19 @@ export function medianBallWidth(dets, minConfidence = 0.5) {
  */
 export const groundPoint = (d) => ({ x: d.x, y: d.y + d.height * 0.4 });
 
-/**
- * For an upright target (a can), the ball touches its base, not the whole object. Turn a detected
- * box that is taller than it is wide into a flat footprint ellipse at its bottom edge.
- */
-export function footprintOf(box) {
-  const b = normBox(box);
-  const w = b.x1 - b.x0;
-  const h = b.y1 - b.y0;
-  if (h < w * 0.6) return b;
-  return { x0: b.x0, x1: b.x1, y0: b.y1 - w * 0.3, y1: b.y1 + w * 0.04 };
-}
 
 /**
- * Did the ball touch the target? The camera only sees a few frames a second, so check the whole
- * path between frames (segments), not just the frames themselves, and treat a bounce back off
- * the target as a hit.
+ * Did the ball reach the target? It counts if it touched it, dropped in, or bounced off it.
+ * The camera only sees a few frames a second, so check the whole path between frames (segments,
+ * not just the frames), and treat a sharp change of direction near the target as a bounce off it.
  * @param {{t:number,p:{x:number,y:number}}[]} path  ball centre, flat-plane inches
  * @param {{center:{x:number,y:number}, radius:number}} hole
  */
-export function touchedTarget(path, hole, { slackIn = 1.5 } = {}) {
+export function touchedTarget(path, hole, { slackIn = 1.5, bounceZoneIn = 6, minStepIn = 0.75 } = {}) {
   if (!path?.length) return false;
   const reach = hole.radius + BALL_DIAMETER_IN / 2 + slackIn;
   const c = hole.center;
+  const near = (p, r) => Math.hypot(p.x - c.x, p.y - c.y) <= r;
   const segDist = (a, b) => {
     const dx = b.x - a.x;
     const dy = b.y - a.y;
@@ -137,14 +105,20 @@ export function touchedTarget(path, hole, { slackIn = 1.5 } = {}) {
     const d = i ? segDist(path[i - 1].p, path[i].p) : Math.hypot(path[0].p.x - c.x, path[0].p.y - c.y);
     if (d <= reach) return true;
   }
-  // Bounce: heading toward the target, then away, while close to it.
-  for (let i = 2; i < path.length; i++) {
-    const a = path[i - 2].p;
-    const b = path[i - 1].p;
-    const d = path[i].p;
-    const toward = (b.x - a.x) * (c.x - a.x) + (b.y - a.y) * (c.y - a.y) > 0;
-    const away = (d.x - b.x) * (c.x - b.x) + (d.y - b.y) * (c.y - b.y) < 0;
-    if (toward && away && Math.hypot(b.x - c.x, b.y - c.y) <= reach + 3) return true;
+  // Bounce: ignore jitter (tiny steps), then look for a turn sharper than ~75° close to the target.
+  const pts = [path[0].p];
+  for (const q of path) {
+    const last = pts[pts.length - 1];
+    if (Math.hypot(q.p.x - last.x, q.p.y - last.y) >= minStepIn) pts.push(q.p);
+  }
+  for (let i = 2; i < pts.length; i++) {
+    const a = pts[i - 2];
+    const b = pts[i - 1];
+    const d = pts[i];
+    const v1 = { x: b.x - a.x, y: b.y - a.y };
+    const v2 = { x: d.x - b.x, y: d.y - b.y };
+    const cos = (v1.x * v2.x + v1.y * v2.y) / (Math.hypot(v1.x, v1.y) * Math.hypot(v2.x, v2.y));
+    if (cos < 0.26 && near(b, reach + bounceZoneIn)) return true;
   }
   return false;
 }

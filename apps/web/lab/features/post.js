@@ -1,8 +1,8 @@
 // Small JSON POST helper for the lab's API routes.
-export async function postJson(path, body, passcode) {
+export async function postJson(path, body) {
   const res = await fetch(path, {
     method: "POST",
-    headers: { "Content-Type": "application/json", "x-lab-passcode": passcode },
+    headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
   });
   const data = await res.json().catch(() => ({}));

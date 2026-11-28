@@ -3,25 +3,36 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>The Caddie Classic</title>
+    <title>RoboGolf</title>
     <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Ccircle cx='32' cy='32' r='26' fill='%23f2f5f3'/%3E%3C/svg%3E" />
     <link rel="stylesheet" href="/lab/lab.css" />
   </head>
   <body>
     <header class="top">
-      <h1>The Caddie Classic</h1>
+      <h1>RoboGolf</h1>
       <nav class="tabs" role="tablist">
-        <button id="tab-upload" class="tab active" role="tab" aria-selected="true">Upload a video</button>
-        <button id="tab-webcam" class="tab" role="tab" aria-selected="false">Webcam</button>
+        <button id="tab-webcam" class="tab active" role="tab" aria-selected="true">Webcam</button>
+        <button id="tab-upload" class="tab" role="tab" aria-selected="false">Upload a video</button>
         <button id="tab-live" class="tab" role="tab" aria-selected="false">Phone stream</button>
       </nav>
-      <label id="pass-row" class="pass" hidden>Passcode <input id="pass" type="password" autocomplete="current-password" /></label>
     </header>
 
     <main class="layout">
       <section class="left">
+        <!-- Webcam source -->
+        <div id="webcam-card" class="card">
+          <div class="row">
+            <label class="grow">Camera <select id="camera"><option value="">Default camera</option></select></label>
+            <label>Ball model <select id="cam-model"></select></label>
+            <button id="cam-start" class="primary" type="button">Start camera</button>
+            <button id="cam-stop" type="button" hidden>Stop</button>
+            <label class="check"><input id="cam-model-on" type="checkbox" checked /> Model on</label>
+          </div>
+          <p class="hint"><span id="cam-status" class="status">Camera off</span> <span id="cam-stats"></span></p>
+        </div>
+
         <!-- Upload source -->
-        <div id="upload-card" class="card">
+        <div id="upload-card" class="card" hidden>
           <button id="drop" class="drop" type="button">
             <strong>Drop a putting video here</strong>
             <span>or click to choose one (MP4 or MOV)</span>
@@ -29,7 +40,7 @@
           <input id="file" type="file" accept="video/*,.mov,.mp4,.m4v" hidden />
           <div id="upload-setup" class="row" hidden>
             <span class="file-name" id="file-name"></span>
-            <label>Model <select id="model"></select></label>
+            <label>Ball model <select id="model"></select></label>
             <label>Frames to check
               <select id="fps">
                 <option value="5">5 / second</option>
@@ -48,23 +59,10 @@
           </div>
         </div>
 
-        <!-- Webcam source -->
-        <div id="webcam-card" class="card" hidden>
-          <div class="row">
-            <label class="grow">Camera <select id="camera"><option value="">Default camera</option></select></label>
-            <label>Model <select id="cam-model"></select></label>
-            <button id="cam-start" class="primary" type="button">Start camera</button>
-            <button id="cam-stop" type="button" hidden>Stop</button>
-            <label class="check"><input id="cam-model-on" type="checkbox" checked /> Model on</label>
-          </div>
-          <p class="hint"><span id="cam-status" class="status">Camera off</span> <span id="cam-stats"></span></p>
-          <p class="hint">Runs your ball model on the camera a few times a second, slightly behind real time. Uses Roboflow credits while the model is on. On a phone, open this page and it uses the back camera.</p>
-        </div>
-
-        <!-- Live source -->
+        <!-- Phone stream source -->
         <div id="live-card" class="card" hidden>
           <div class="row">
-            <label class="grow">Live camera (Roboflow stream job)
+            <label class="grow">Phone stream (Roboflow stream job)
               <select id="job"><option value="">Press "Find streams"</option></select>
             </label>
             <button id="find-jobs" type="button">Find streams</button>
@@ -75,9 +73,9 @@
           <details class="help">
             <summary>How to put your phone on the stream</summary>
             <ol>
-              <li>In Roboflow, open <b>Cloud Streaming</b>, add a new <b>RTMP</b> camera (e.g. "Caddie phone") and copy its stream URL.</li>
+              <li>In Roboflow, open <b>Cloud Streaming</b>, add a new <b>RTMP</b> camera (e.g. "RoboGolf phone") and copy its stream URL.</li>
               <li>In <b>Larix Broadcaster</b>: Settings → Connections → New connection, paste the URL, save, then tap record.</li>
-              <li>In Roboflow, run the <b>Caddie Classic – Putt Tracker</b> Workflow on that camera.</li>
+              <li>In Roboflow, run the <b>Putt Tracker</b> Workflow on that camera.</li>
               <li>Come back here, press <b>Find streams</b>, pick it and press <b>Connect</b>.</li>
             </ol>
           </details>
@@ -86,12 +84,11 @@
         <p id="error" class="error" role="alert" hidden></p>
 
         <div id="stage-wrap" class="stage-wrap" hidden>
-          <div class="stage" id="stage">
+          <div class="stage">
             <video id="video" playsinline muted></video>
             <canvas id="overlay"></canvas>
             <div id="setup-banner" class="setup-banner" hidden>
               <span id="setup-step"></span>
-              <button id="setup-manual" type="button">Draw it myself</button>
               <button id="setup-cancel" type="button">Cancel</button>
             </div>
             <div id="turn-badge" class="turn-badge" hidden></div>
@@ -115,55 +112,40 @@
       </section>
 
       <aside class="right">
-        <div class="card">
+        <div class="card scorecard-card">
           <h2>Scorecard</h2>
           <div id="scorecard"></div>
-          <button id="start-turn" class="primary big-button" type="button" hidden>Start round 👍 <kbd>Enter</kbd></button>
           <div class="buttons">
-            <button id="redo" type="button" title="Doesn't count the last putt, so the same player goes again">Redo last putt</button>
-            <button id="count-holed" type="button">Count last as holed</button>
-            <button id="replay" type="button" disabled>Replay last putt</button>
             <button id="new-round" class="primary" type="button">New round</button>
+            <button id="replay" type="button" disabled>Replay last putt</button>
+            <button id="redo" type="button" title="The last putt doesn't count; the same player goes again">Redo last putt</button>
+            <button id="count-holed" type="button">Count last as made</button>
           </div>
           <div class="names">
             <label>Player 1 <input id="p1" value="Player 1" maxlength="20" /></label>
             <label>Player 2 <input id="p2" value="Player 2" maxlength="20" /></label>
           </div>
-          <p class="hint">Put a ball in the tee box to start. A putt counts when the ball rolls out of the tee box; the next ball placed in the tee box means the next player is up. Fetching balls anywhere else is ignored. 3 putts each, lowest total distance wins.</p>
         </div>
 
         <div class="card">
-          <h2>Hole setup</h2>
-          <p id="setup-status" class="hint">Not set up yet. Until you pick the hole, the page only finds balls.</p>
-          <label>Target
-            <select id="hole-type">
-              <option value="target">Something to hit, like a can (touching it counts)</option>
-              <option value="cup">A hole or cup (the ball has to drop)</option>
-              <option value="ramp">A putt-return ramp (catches fast balls)</option>
-            </select>
-          </label>
+          <h2>Hole and tee</h2>
+          <p id="setup-status" class="hint">Not set up yet. Drag a box around the hole, then around the tee.</p>
           <div class="buttons">
-            <button id="setup-start" class="primary" type="button">Set up target + tee</button>
-            <button id="setup-draw" type="button">Draw it myself</button>
+            <button id="setup-start" class="primary" type="button">Set up hole + tee</button>
             <button id="setup-clear" type="button">Clear</button>
           </div>
-          <p class="hint">Two steps: click the target (a Roboflow model outlines it; for a can, its base), then drag a box around the tee, where players putt from. Distances use the golf ball as a ruler (it's 1.68 in wide).</p>
-        </div>
-        <div class="card">
-          <h2>Stroke analysis</h2>
-          <label class="check"><input id="stroke-on" type="checkbox" checked /> Measure stroke tempo with hand keypoints</label>
-          <div id="stroke" class="stroke"><p class="hint">After each putt: backswing time vs. follow-through time (good putters are around 2 : 1). The camera needs to see the player's hands.</p></div>
+          <p class="hint">Have a ball on the mat when you set up: its size is the ruler for distances (a golf ball is 1.68 in wide). A putt counts when a ball rolls out of the tee box; the next ball placed in the tee box means the next player is up.</p>
         </div>
 
         <div class="card">
           <h2>Auto-learning</h2>
           <label class="check"><input id="learn-on" type="checkbox" checked /> Send frames where the model lost the ball to Roboflow</label>
-          <p class="hint"><span id="learn-count">0</span> sent this session. Review them in Roboflow → Vision Events → "Caddie Classic - hard frames", and add them to the dataset to retrain the ball model.</p>
+          <p class="hint"><span id="learn-count">0</span> sent this session. Review them in Roboflow → Vision Events → "Caddie Classic - hard frames", then add them to the dataset to retrain the ball model.</p>
         </div>
       </aside>
     </main>
 
-    <footer>Powered by Roboflow · RF-DETR ball model</footer>
+    <footer>RoboGolf · powered by Roboflow</footer>
     <script type="module" src="/lab/app.js"></script>
   </body>
 </html>

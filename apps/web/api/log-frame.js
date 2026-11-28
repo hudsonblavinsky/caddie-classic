@@ -2,14 +2,13 @@
 // to Roboflow Vision Events (through a Workflow with the Vision Events block), so it can be reviewed and
 // added to the training data. Returns quickly; the Workflow sends the event.
 import { DEFAULT_WORKSPACE, HARD_FRAME_WORKFLOW, runWorkflowRaw } from "./_lib/roboflow.js";
-import { checkPasscode, sendError } from "./_lib/guard.js";
+import { sendError } from "./_lib/guard.js";
 
 export const config = { maxDuration: 30 };
 const REASONS = new Set(["ball_lost", "putt_lost", "low_confidence", "manual"]);
 
 export default async function handler(req, res) {
   if (req.method !== "POST") return res.status(405).json({ error: "POST only" });
-  if (!checkPasscode(req, res)) return;
   const apiKey = process.env.ROBOFLOW_API_KEY;
   if (!apiKey) return res.status(500).json({ error: "Server is missing ROBOFLOW_API_KEY" });
   const { image, reason = "manual", model = "v3", mode = "webcam", puttId = "" } = req.body ?? {};

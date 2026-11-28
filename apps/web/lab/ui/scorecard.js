@@ -1,50 +1,57 @@
 // Scorecard panel and the per-putt result pop-up.
-import { feetInches, feetPerSecond } from "../game/units.js";
+import { feetInches, feetInchesShort, feetPerSecond } from "../game/units.js";
 
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 
 /** @param {HTMLElement} el @param {ReturnType<import("../game/round.js").computeRound>} round */
 export function renderScorecard(el, round, perPlayer) {
-  const head = Array.from({ length: perPlayer }, (_, i) => `<th>Putt ${i + 1}</th>`).join("");
-  const rows = round.cards
-    .map((card, pi) => {
-      const isNext = round.next?.playerIdx === pi;
-      const isWinner = round.winner?.kind === "win" && round.winner.playerIdx === pi;
-      const cells = Array.from({ length: perPlayer }, (_, i) => {
-        const p = card.putts[i];
-        if (!p) return `<td class="empty">${isNext && round.next.puttNo === i + 1 ? "up next" : ""}</td>`;
-        return `<td class="${p.holed ? "holed" : ""}" title="Speed ${feetPerSecond(p.speed)}">${p.holed ? "MADE" : feetInches(p.distance)}${p.overridden ? " *" : ""}</td>`;
-      }).join("");
-      return `<tr class="${isNext ? "next" : ""} ${isWinner ? "winner" : ""}">
-        <th>${esc(card.name)}${isWinner ? " 🏆" : ""}</th>${cells}<td class="total">${feetInches(card.total)}</td></tr>`;
-    })
-    .join("");
+  // Who's ahead (only once everyone has putted at least once and the round isn't over).
+  let leader = -1;
+  if (!round.done && round.cards.every((c) => c.putts.length > 0)) {
+    const totals = round.cards.map((c) => c.total);
+    const best = Math.min(...totals);
+    if (totals.filter((t) => t === best).length === 1) leader = totals.indexOf(best);
+  }
+  const winnerIdx = round.winner?.kind === "win" ? round.winner.playerIdx : -1;
+
   let status;
   if (round.done) {
     status =
-      round.winner.kind === "win"
-        ? `<strong>${esc(round.players[round.winner.playerIdx])} wins</strong>, closest to the hole overall.`
-        : "<strong>It's a tie!</strong>";
+      winnerIdx >= 0
+        ? `<div class="sc-status done">🏆 ${esc(round.players[winnerIdx])} wins!</div>`
+        : `<div class="sc-status done">It's a tie!</div>`;
   } else {
-    status = `Up next: <strong>${esc(round.players[round.next.playerIdx])}</strong>, putt ${round.next.puttNo} of ${perPlayer}`;
+    status = `<div class="sc-status"><span class="sc-up">${esc(round.players[round.next.playerIdx])}</span> is up · putt ${round.next.puttNo} of ${perPlayer}</div>`;
   }
-  el.innerHTML = `
-    <table class="scorecard">
-      <thead><tr><th></th>${head}<th>Total</th></tr></thead>
-      <tbody>${rows}</tbody>
-    </table>
-    <p class="turn">${status}</p>`;
+
+  const head = `<div class="sc-row sc-head"><span></span>${Array.from({ length: perPlayer }, (_, i) => `<span>Putt ${i + 1}</span>`).join("")}<span>Total</span></div>`;
+  const rows = round.cards
+    .map((card, pi) => {
+      const up = !round.done && round.next.playerIdx === pi;
+      const cells = Array.from({ length: perPlayer }, (_, i) => {
+        const p = card.putts[i];
+        if (!p) return `<span class="sc-cell empty">–</span>`;
+        if (p.holed) return `<span class="sc-cell made" title="Speed ${feetPerSecond(p.speed)}">MADE</span>`;
+        return `<span class="sc-cell" title="${feetInches(p.distance)} from the hole · ${feetPerSecond(p.speed)}">${feetInchesShort(p.distance)}</span>`;
+      }).join("");
+      const tag = pi === winnerIdx ? `<em class="sc-tag gold">Winner</em>` : pi === leader ? `<em class="sc-tag">Leading</em>` : "";
+      return `<div class="sc-row ${up ? "up" : ""} ${pi === winnerIdx ? "win" : ""}">
+        <span class="sc-name">${esc(card.name)}${tag}</span>${cells}
+        <span class="sc-total">${card.putts.length ? feetInchesShort(card.total) : "–"}</span></div>`;
+    })
+    .join("");
+  el.innerHTML = `${status}<div class="sc-grid" style="--putts:${perPlayer}">${head}${rows}</div>
+    <p class="sc-foot">Total = distance from the hole added up. MADE counts as 0. Lowest total wins.</p>`;
 }
 
 let popupTimer = null;
 
 /** Big result card over the video for a few seconds. */
-export function showPuttPopup(el, entry, playerName, perPlayer, targetMode = false) {
-  const made = targetMode ? "HIT!" : "HOLED!";
+export function showPuttPopup(el, entry, playerName, perPlayer) {
   el.innerHTML = `
     <div class="who">${esc(playerName)} · Putt ${entry.puttNo} of ${perPlayer}</div>
-    <div class="big ${entry.holed ? "holed" : ""}">${entry.holed ? made : feetInches(entry.distance)}</div>
-    <div class="sub">${entry.holed ? (targetMode ? "Hit the target" : "In the hole") : targetMode ? "from the target" : "from the hole"} · ${feetPerSecond(entry.speed)}</div>`;
+    <div class="big ${entry.holed ? "holed" : ""}">${entry.holed ? "MADE!" : feetInches(entry.distance)}</div>
+    <div class="sub">${entry.holed ? "Right at the hole" : "from the hole"} · ${feetPerSecond(entry.speed)}</div>`;
   el.hidden = false;
   el.classList.remove("show");
   void el.offsetWidth;
