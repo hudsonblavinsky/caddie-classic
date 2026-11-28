@@ -57,7 +57,7 @@ function pill(ctx, text, x, y, color, size = 14) {
  * @param {{calibration:any, hole:any, holeBox:{x0:number,y0:number,x1:number,y1:number}}} setup
  * @param {any} snapshot SessionSnapshot from the core engine (inches)
  */
-export function drawGame(ctx, video, setup, snapshot) {
+export function drawGame(ctx, video, setup, snapshot, last = null) {
   const { s, ox, oy } = contentRect(video);
   const px = (p) => ({ x: ox + p.x * s, y: oy + p.y * s });
   const fromMat = (p) => px(matToPx(setup.calibration, p));
@@ -75,6 +75,31 @@ export function drawGame(ctx, video, setup, snapshot) {
   ctx.ellipse(c0.x, c0.y, Math.max(3, ((b.x1 - b.x0) / 2) * s), Math.max(2, ((b.y1 - b.y0) / 2) * s), 0, 0, Math.PI * 2);
   ctx.stroke();
   ctx.restore();
+
+  // Tee box
+  if (setup.teeBox) {
+    const t0 = px({ x: setup.teeBox.x0, y: setup.teeBox.y0 });
+    const t1 = px({ x: setup.teeBox.x1, y: setup.teeBox.y1 });
+    ctx.setLineDash([7, 6]);
+    ctx.strokeStyle = "rgba(95,242,210,0.85)";
+    ctx.lineWidth = 2;
+    ctx.strokeRect(t0.x, t0.y, t1.x - t0.x, t1.y - t0.y);
+    ctx.setLineDash([]);
+    ctx.font = "700 12px system-ui, sans-serif";
+    ctx.fillStyle = "rgba(95,242,210,0.95)";
+    ctx.fillText("TEE", t0.x + 6, t0.y + 15);
+  }
+
+  // Last putt stays labelled where it finished, until the next putt starts.
+  if (last) {
+    const c = fromMat(last.rest);
+    ctx.strokeStyle = last.holed ? "#f5c542" : "#ffffff";
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.arc(c.x, c.y, 16, 0, Math.PI * 2);
+    ctx.stroke();
+    pill(ctx, last.text, c.x, c.y - 24, last.holed ? "#f5c542" : "#ffffff", 15);
+  }
 
   if (!snapshot) return;
 
@@ -150,9 +175,18 @@ export function drawRawDets(ctx, video, dets, minConfidence) {
 }
 
 /** Setup mode: the click point and/or the box being dragged around the hole. */
-export function drawSetupMarks(ctx, video, { click, box }) {
+export function drawSetupMarks(ctx, video, { click, box, hole }) {
   const { s, ox, oy } = contentRect(video);
   const px = (p) => ({ x: ox + p.x * s, y: oy + p.y * s });
+  if (hole) {
+    const a = px({ x: hole.x0, y: hole.y0 });
+    const b = px({ x: hole.x1, y: hole.y1 });
+    ctx.strokeStyle = "#f5c542";
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.ellipse((a.x + b.x) / 2, (a.y + b.y) / 2, Math.abs(b.x - a.x) / 2, Math.abs(b.y - a.y) / 2, 0, 0, Math.PI * 2);
+    ctx.stroke();
+  }
   if (box) {
     const a = px({ x: box.x0, y: box.y0 });
     const b = px({ x: box.x1, y: box.y1 });

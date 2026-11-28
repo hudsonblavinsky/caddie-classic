@@ -183,3 +183,22 @@ test("hand crops are centred on visible wrists and sized from the torso", async 
   assert.equal(boxes[0].size, 180);
   assert.equal(boxes[0].x, 510);
 });
+
+test("touchedTarget catches a hit between frames and a bounce-back", async () => {
+  const { touchedTarget } = await import("../lab/game/setup.js");
+  const hole = { center: { x: 0, y: 0 }, radius: 1.5 };
+  // Frames 6 in apart straddle the target: neither frame is close, the segment passes through it.
+  const through = [{ t: 0, p: { x: -9, y: 0.5 } }, { t: 0.1, p: { x: -3, y: 0.5 } }, { t: 0.2, p: { x: 3, y: 0.5 } }];
+  assert.equal(touchedTarget(through, hole), true);
+  // Bounce: comes in to 4.5 in, then heads back out.
+  const bounce = [{ t: 0, p: { x: -20, y: 0 } }, { t: 0.1, p: { x: -12, y: 0 } }, { t: 0.2, p: { x: -5, y: 0 } }, { t: 0.3, p: { x: -9, y: 0 } }];
+  assert.equal(touchedTarget(bounce, hole), true);
+  // Clean miss well wide.
+  const miss = [{ t: 0, p: { x: -20, y: 10 } }, { t: 0.1, p: { x: -5, y: 10 } }, { t: 0.2, p: { x: 5, y: 10 } }];
+  assert.equal(touchedTarget(miss, hole), false);
+});
+
+test("tee box maps into the flat plane", () => {
+  const s = buildGameSetup({ frameWidth: 1920, frameHeight: 1080, holeBox: { x0: 1400, y0: 585, x1: 1485, y1: 615 }, teeBox: { x0: 200, y0: 700, x1: 400, y1: 800 }, ballWidthPx: 34 });
+  assert.ok(s.hole.teeZone.x1 < 0 && s.hole.teeZone.y0 > 0, JSON.stringify(s.hole.teeZone));
+});

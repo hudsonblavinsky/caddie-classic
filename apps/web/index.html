@@ -129,7 +129,7 @@
             <label>Player 1 <input id="p1" value="Player 1" maxlength="20" /></label>
             <label>Player 2 <input id="p2" value="Player 2" maxlength="20" /></label>
           </div>
-          <p class="hint">Give a thumbs up to the camera (or press <kbd>Enter</kbd>) to start a round. Players take turns automatically, 3 putts each: a putt counts when a still ball rolls toward the target. Fetching or dragging balls back is ignored. Lowest total distance wins.</p>
+          <p class="hint">Put a ball in the tee box to start. A putt counts when the ball rolls out of the tee box; the next ball placed in the tee box means the next player is up. Fetching balls anywhere else is ignored. 3 putts each, lowest total distance wins.</p>
         </div>
 
         <div class="card">
@@ -143,11 +143,11 @@
             </select>
           </label>
           <div class="buttons">
-            <button id="setup-start" class="primary" type="button">Pick the hole</button>
+            <button id="setup-start" class="primary" type="button">Set up target + tee</button>
             <button id="setup-draw" type="button">Draw it myself</button>
             <button id="setup-clear" type="button">Clear</button>
           </div>
-          <p class="hint">Click the target once and a Roboflow model outlines it (for a can, its base). Distances are measured using the golf ball as a ruler (it's 1.68 in wide), so there's nothing to measure.</p>
+          <p class="hint">Two steps: click the target (a Roboflow model outlines it; for a can, its base), then drag a box around the tee, where players putt from. Distances use the golf ball as a ruler (it's 1.68 in wide).</p>
         </div>
         <div class="card">
           <h2>Stroke analysis</h2>

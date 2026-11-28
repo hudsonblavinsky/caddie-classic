@@ -32,7 +32,8 @@ export function computeRound(results, overrides = {}, opts = {}) {
       log.push({ id: r.id, status: "voided", result: r });
       continue;
     }
-    const touchedLost = Boolean(opts.touchCounts) && r.closestApproach <= TOUCH_IN;
+    const hit = (x) => (x.touched !== undefined ? x.touched : x.closestApproach <= TOUCH_IN);
+    const touchedLost = Boolean(opts.touchCounts) && hit(r);
     if (r.outcome === "lost" && ov !== "holed" && !touchedLost) {
       log.push({ id: r.id, status: "lost", result: r });
       continue;
@@ -42,7 +43,7 @@ export function computeRound(results, overrides = {}, opts = {}) {
       continue;
     }
     const playerIdx = turn % players.length;
-    const touched = Boolean(opts.touchCounts) && r.closestApproach <= TOUCH_IN;
+    const touched = Boolean(opts.touchCounts) && hit(r);
     const holed = ov === "holed" || r.outcome === "holed" || touched;
     const distance = holed ? 0 : r.finalDistance;
     const entry = {

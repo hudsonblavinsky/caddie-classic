@@ -13,7 +13,7 @@ const HUGE = 1e6;
 
 /**
  * @typedef {{x0:number,y0:number,x1:number,y1:number}} Box  source-video pixels
- * @typedef {{frameWidth:number, frameHeight:number, holeBox:Box, ballWidthPx:number|null, holeType:"cup"|"ramp"}} SetupInput
+ * @typedef {{frameWidth:number, frameHeight:number, holeBox:Box, teeBox?:Box, ballWidthPx:number|null, holeType:"target"|"cup"|"ramp"}} SetupInput
  */
 
 export function normBox(b) {
@@ -41,6 +41,15 @@ export function buildGameSetup(s) {
     imageHeight: s.frameHeight,
   };
   const type = s.holeType === "ramp" ? "ramp" : "cup";
+  // Tee box: putts only count when the ball starts inside it. Mapped to the flat plane.
+  let teeZone = { x0: -HUGE, y0: -HUGE, x1: HUGE, y1: HUGE };
+  let teeBox = null;
+  if (s.teeBox) {
+    teeBox = normBox(s.teeBox);
+    const a = { x: k * (teeBox.x0 - cx), y: k * squash * (teeBox.y0 - cy) };
+    const b = { x: k * (teeBox.x1 - cx), y: k * squash * (teeBox.y1 - cy) };
+    teeZone = { x0: a.x, y0: a.y, x1: b.x, y1: b.y };
+  }
   const hole = {
     id: "hole-1",
     name: "Hole 1",
@@ -48,15 +57,14 @@ export function buildGameSetup(s) {
     radius: (k * W) / 2,
     type,
     captureSpeed: DEFAULT_CAPTURE_SPEED[type],
-    // No tee to set up: turns are started with Enter, so any ball that starts rolling counts.
-    teeZone: { x0: -HUGE, y0: -HUGE, x1: HUGE, y1: HUGE },
+    teeZone,
     bumpers: [],
     blockers: [],
     decel: DEFAULT_DECEL,
     slope: { x: 0, y: 0 },
     par: 2,
   };
-  return { calibration, hole, holeBox: box, scaleFrom: ballPx ? "ball" : "hole", inchesPerPx: k };
+  return { calibration, hole, holeBox: box, teeBox, scaleFrom: ballPx ? "ball" : "hole", inchesPerPx: k };
 }
 
 /**
@@ -105,4 +113,38 @@ export function footprintOf(box) {
   const h = b.y1 - b.y0;
   if (h < w * 0.6) return b;
   return { x0: b.x0, x1: b.x1, y0: b.y1 - w * 0.3, y1: b.y1 + w * 0.04 };
+}
+
+/**
+ * Did the ball touch the target? The camera only sees a few frames a second, so check the whole
+ * path between frames (segments), not just the frames themselves, and treat a bounce back off
+ * the target as a hit.
+ * @param {{t:number,p:{x:number,y:number}}[]} path  ball centre, flat-plane inches
+ * @param {{center:{x:number,y:number}, radius:number}} hole
+ */
+export function touchedTarget(path, hole, { slackIn = 1.5 } = {}) {
+  if (!path?.length) return false;
+  const reach = hole.radius + BALL_DIAMETER_IN / 2 + slackIn;
+  const c = hole.center;
+  const segDist = (a, b) => {
+    const dx = b.x - a.x;
+    const dy = b.y - a.y;
+    const l2 = dx * dx + dy * dy;
+    const t = l2 ? Math.max(0, Math.min(1, ((c.x - a.x) * dx + (c.y - a.y) * dy) / l2)) : 0;
+    return Math.hypot(a.x + dx * t - c.x, a.y + dy * t - c.y);
+  };
+  for (let i = 0; i < path.length; i++) {
+    const d = i ? segDist(path[i - 1].p, path[i].p) : Math.hypot(path[0].p.x - c.x, path[0].p.y - c.y);
+    if (d <= reach) return true;
+  }
+  // Bounce: heading toward the target, then away, while close to it.
+  for (let i = 2; i < path.length; i++) {
+    const a = path[i - 2].p;
+    const b = path[i - 1].p;
+    const d = path[i].p;
+    const toward = (b.x - a.x) * (c.x - a.x) + (b.y - a.y) * (c.y - a.y) > 0;
+    const away = (d.x - b.x) * (c.x - b.x) + (d.y - b.y) * (c.y - b.y) < 0;
+    if (toward && away && Math.hypot(b.x - c.x, b.y - c.y) <= reach + 3) return true;
+  }
+  return false;
 }

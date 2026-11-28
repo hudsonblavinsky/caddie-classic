@@ -13,7 +13,7 @@ export function renderScorecard(el, round, perPlayer) {
       const cells = Array.from({ length: perPlayer }, (_, i) => {
         const p = card.putts[i];
         if (!p) return `<td class="empty">${isNext && round.next.puttNo === i + 1 ? "up next" : ""}</td>`;
-        return `<td class="${p.holed ? "holed" : ""}" title="Speed ${feetPerSecond(p.speed)}">${p.holed ? "IN" : feetInches(p.distance)}${p.overridden ? " *" : ""}</td>`;
+        return `<td class="${p.holed ? "holed" : ""}" title="Speed ${feetPerSecond(p.speed)}">${p.holed ? "MADE" : feetInches(p.distance)}${p.overridden ? " *" : ""}</td>`;
       }).join("");
       return `<tr class="${isNext ? "next" : ""} ${isWinner ? "winner" : ""}">
         <th>${esc(card.name)}${isWinner ? " 🏆" : ""}</th>${cells}<td class="total">${feetInches(card.total)}</td></tr>`;
@@ -39,11 +39,12 @@ export function renderScorecard(el, round, perPlayer) {
 let popupTimer = null;
 
 /** Big result card over the video for a few seconds. */
-export function showPuttPopup(el, entry, playerName, perPlayer) {
+export function showPuttPopup(el, entry, playerName, perPlayer, targetMode = false) {
+  const made = targetMode ? "HIT!" : "HOLED!";
   el.innerHTML = `
     <div class="who">${esc(playerName)} · Putt ${entry.puttNo} of ${perPlayer}</div>
-    <div class="big ${entry.holed ? "holed" : ""}">${entry.holed ? "HOLED!" : feetInches(entry.distance)}</div>
-    <div class="sub">${entry.holed ? "In the hole" : "from the hole"} · ${feetPerSecond(entry.speed)}</div>`;
+    <div class="big ${entry.holed ? "holed" : ""}">${entry.holed ? made : feetInches(entry.distance)}</div>
+    <div class="sub">${entry.holed ? (targetMode ? "Hit the target" : "In the hole") : targetMode ? "from the target" : "from the hole"} · ${feetPerSecond(entry.speed)}</div>`;
   el.hidden = false;
   el.classList.remove("show");
   void el.offsetWidth;

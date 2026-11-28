@@ -2,17 +2,16 @@
 // what the UI needs: the latest snapshot and the finished putts. Works for both an
 // uploaded video (replayed up to the playback time) and a live stream (pushed as it arrives).
 import { GameEngine, pxToMat } from "../core/index.js";
-import { groundPoint } from "./setup.js";
+import { groundPoint, touchedTarget } from "./setup.js";
 
 /** Detections below this are ignored entirely; between this and minConfidence they can only keep a putt going. */
 export const TRACK_FLOOR = 0.25;
 
 /**
- * What counts as a real putt in this game: the ball sat still for half a second, then rolled
- * toward the target (within ~70°) and travelled at least 6 in. Dragging a ball back to the
- * putting spot, carrying it, or nudging it to line up doesn't count.
+ * What counts as a putt: a ball that was resting inside the tee box (set up by staff) rolls out of
+ * it and travels at least 6 in. Balls moved anywhere else (fetched, dragged back) never count.
  */
-export const PUTT_RULES = { requireTowardHole: true, towardCos: 0.34, minRestS: 0.5, minTravel: 6 };
+export const PUTT_RULES = { minRestS: 0.3, minTravel: 6 };
 
 export class GameRunner {
   /** @param {{calibration:any, hole:any}} setup */
@@ -47,7 +46,7 @@ export class GameRunner {
       .map((d) => ({ p: pxToMat(this.setup.calibration, groundPoint(d)), confidence: d.confidence }));
     const out = this.engine.update({ t, balls });
     this.snapshot = out.snapshot;
-    if (out.finished) this.results.push(out.finished);
+    if (out.finished) this.results.push({ ...out.finished, touched: touchedTarget(out.finished.path, this.setup.hole) });
     this.lastEvents = out.events;
     return out.events;
   }
