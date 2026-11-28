@@ -1,0 +1,271 @@
+import { inRect } from "./geometry.js";
+import { fitVelocity } from "./kinematics.js";
+import { dist, dot, sideOf, sub, norm } from "./vec.js";
+export const DEFAULT_TUNING = {
+    startSpeed: 8,
+    startDisplacement: 0.75,
+    minStartSamples: 4,
+    stopSpeed: 3,
+    stopHoldS: 0.3,
+    missToleranceS: 0.3,
+    vanishFrames: 3,
+    vanishRadiusFactor: 2.2,
+    gateBase: 8,
+    gateFrames: 3,
+    reversalWindowS: 0.3,
+    knockDist: 2,
+    retireFadeS: 2,
+    candidateGate: 4,
+    maxBallSpeed: 120,
+    candidateTtlS: 1,
+};
+export class PuttSession {
+    phase = "waiting";
+    candidates = [];
+    retired = [];
+    active = null;
+    nextId = 1;
+    strokes = 0;
+    lastT = 0;
+    tuning;
+    hole;
+    constructor(hole, tuning = {}) {
+        this.hole = hole;
+        this.tuning = { ...DEFAULT_TUNING, ...tuning };
+    }
+    setHole(hole) {
+        this.hole = hole;
+        this.reset();
+    }
+    /** Staff "reset": forget everything on the mat. */
+    reset() {
+        this.phase = "waiting";
+        this.candidates = [];
+        this.retired = [];
+        this.active = null;
+        this.strokes = 0;
+    }
+    resetStrokes() {
+        this.strokes = 0;
+    }
+    edgeDist(p) {
+        return Math.max(0, dist(p, this.hole.center) - this.hole.radius);
+    }
+    isRetiredSpot(p) {
+        return this.retired.some((r) => dist(r.p, p) < this.tuning.knockDist);
+    }
+    update(frame) {
+        const events = [];
+        const tu = this.tuning;
+        const dtFrame = this.lastT > 0 ? Math.max(1 / 240, frame.t - this.lastT) : 1 / 30;
+        this.lastT = frame.t;
+        const unclaimed = frame.balls.map((b) => b.p);
+        // 1. Follow the active ball first so it can't be stolen by a nearby ball.
+        if (this.active) {
+            const a = this.active;
+            const k = fitVelocity(a.samples);
+            const last = a.samples[a.samples.length - 1];
+            const dtSince = frame.t - last.t;
+            const predicted = k ? { x: k.p.x + k.v.x * dtSince, y: k.p.y + k.v.y * dtSince } : last.p;
+            const gate = tu.gateBase + tu.gateFrames * (k?.speed ?? 0) * dtFrame;
+            let bestI = -1;
+            let bestD = gate;
+            unclaimed.forEach((p, i) => {
+                const d = dist(p, predicted);
+                if (d < bestD) {
+                    bestD = d;
+                    bestI = i;
+                }
+            });
+            if (bestI >= 0) {
+                const p = unclaimed.splice(bestI, 1)[0];
+                a.samples.push({ t: frame.t, p });
+                a.lastSeenT = frame.t;
+                a.missFrames = 0;
+                a.closest = Math.min(a.closest, this.edgeDist(p));
+            }
+            else {
+                a.missFrames++;
+            }
+            this.advanceActive(frame.t, events);
+        }
+        // 2. Associate remaining detections with candidate (non-active) balls.
+        for (const c of this.candidates) {
+            const last = c.samples[c.samples.length - 1];
+            let bestI = -1;
+            const fitted = fitVelocity(c.samples)?.speed ?? 0;
+            let bestD = tu.candidateGate + Math.max(tu.gateFrames * fitted, tu.maxBallSpeed) * dtFrame;
+            unclaimed.forEach((p, i) => {
+                const d = dist(p, last.p);
+                if (d < bestD) {
+                    bestD = d;
+                    bestI = i;
+                }
+            });
+            if (bestI >= 0) {
+                const p = unclaimed.splice(bestI, 1)[0];
+                c.samples.push({ t: frame.t, p });
+                if (c.samples.length > 30)
+                    c.samples.shift();
+                c.lastT = frame.t;
+            }
+        }
+        for (const p of unclaimed) {
+            this.candidates.push({ samples: [{ t: frame.t, p }], lastT: frame.t, restPos: p });
+        }
+        this.candidates = this.candidates.filter((c) => frame.t - c.lastT <= tu.candidateTtlS);
+        // 3. Update rest positions, clear knocked retirements, and look for a new putt.
+        for (const c of [...this.candidates]) {
+            const k = fitVelocity(c.samples);
+            if (!k)
+                continue;
+            if (k.speed < tu.stopSpeed)
+                c.restPos = k.p;
+            // A retired ball that's been knocked away is a normal ball again.
+            this.retired = this.retired.filter((r) => !(dist(r.p, c.restPos) < tu.knockDist) || dist(k.p, r.p) < tu.knockDist);
+            if (this.phase === "waiting" &&
+                k.speed > tu.startSpeed &&
+                c.samples.length >= tu.minStartSamples &&
+                dist(k.p, c.restPos) > tu.startDisplacement &&
+                inRect(c.restPos, this.hole.teeZone, 1) &&
+                !this.isRetiredSpot(c.restPos)) {
+                this.startPutt(c, k.speed, k.v, frame.t, events);
+                this.candidates = this.candidates.filter((x) => x !== c);
+            }
+        }
+        this.retired = this.retired.filter((r) => frame.t - r.at < 3600);
+        return { snapshot: this.snapshot(frame.t), events };
+    }
+    startPutt(c, speed, v, t, events) {
+        const id = this.nextId++;
+        this.active = {
+            id,
+            startT: t,
+            start: c.restPos,
+            heading: norm(v),
+            samples: c.samples.filter((s) => s.t >= t - 0.25),
+            lastSeenT: t,
+            missFrames: 0,
+            slowSince: null,
+            startSpeed: speed,
+            maxSpeed: speed,
+            closest: this.edgeDist(c.restPos),
+        };
+        this.phase = "rolling";
+        this.strokes++;
+        events.push({ type: "putt_started", id, t, start: c.restPos, speed });
+    }
+    advanceActive(t, events) {
+        const a = this.active;
+        const tu = this.tuning;
+        const k = fitVelocity(a.samples);
+        const last = a.samples[a.samples.length - 1];
+        if (k) {
+            a.maxSpeed = Math.max(a.maxSpeed, k.speed);
+            // The fit at the trigger frame still includes rest samples; settle start speed over the first 0.15 s.
+            if (t - a.startT <= 0.15)
+                a.startSpeed = Math.max(a.startSpeed, k.speed);
+        }
+        // Putter head: a real putt rolls one way. Reversal early on → not a putt.
+        if (k && t - a.startT <= tu.reversalWindowS && k.speed > tu.stopSpeed && dot(k.v, a.heading) < 0) {
+            this.active = null;
+            this.phase = "waiting";
+            this.strokes = Math.max(0, this.strokes - 1);
+            events.push({ type: "putt_cancelled", id: a.id, t, reason: "reversal" });
+            return;
+        }
+        // Vanished near the hole while heading toward it → holed (ramp/cup swallowed it).
+        if (a.missFrames >= tu.vanishFrames && k) {
+            const toHole = sub(this.hole.center, last.p);
+            const near = dist(last.p, this.hole.center) <= this.hole.radius * tu.vanishRadiusFactor;
+            if (near && dot(k.v, toHole) > 0) {
+                this.finish("holed", t, this.hole.center, events);
+                return;
+            }
+        }
+        if (t - a.lastSeenT > tu.missToleranceS) {
+            this.finish("lost", t, last.p, events);
+            return;
+        }
+        if (k && k.speed < tu.stopSpeed) {
+            a.slowSince ??= t;
+            if (t - a.slowSince >= tu.stopHoldS) {
+                const holed = dist(k.p, this.hole.center) <= this.hole.radius;
+                this.finish(holed ? "holed" : "missed", t, k.p, events);
+            }
+        }
+        else {
+            a.slowSince = null;
+        }
+    }
+    finish(outcome, t, rest, events) {
+        const a = this.active;
+        const finalDistance = outcome === "holed" ? 0 : this.edgeDist(rest);
+        const dir = norm(sub(this.hole.center, a.start));
+        const along = dot(sub(rest, this.hole.center), dir);
+        const lateral = sideOf(rest, a.start, this.hole.center);
+        const latDist = Math.abs(lateral) / Math.max(1e-9, dist(a.start, this.hole.center));
+        const result = {
+            id: a.id,
+            outcome,
+            startT: a.startT,
+            endT: t,
+            start: a.start,
+            rest,
+            finalDistance,
+            closestApproach: outcome === "holed" ? 0 : a.closest,
+            startSpeed: a.startSpeed,
+            maxSpeed: a.maxSpeed,
+            depth: outcome === "holed" ? "in" : along > 0 ? "long" : "short",
+            // y grows toward the camera's bottom, so positive cross = player's right.
+            side: outcome === "holed" || latDist < 0.5 ? "center" : lateral > 0 ? "right" : "left",
+            path: a.samples,
+        };
+        if (outcome !== "lost")
+            this.retired.push({ p: rest, at: t });
+        this.active = null;
+        this.phase = "waiting";
+        events.push({ type: "putt_finished", result });
+    }
+    /** Staff override: drop the active ball without a result. */
+    voidActive() {
+        if (this.active)
+            this.strokes = Math.max(0, this.strokes - 1);
+        this.active = null;
+        this.phase = "waiting";
+    }
+    snapshot(t) {
+        const tu = this.tuning;
+        const balls = [];
+        for (const r of this.retired) {
+            const age = t - r.at;
+            if (age < tu.retireFadeS)
+                balls.push({ p: r.p, role: "retired", opacity: 1 - age / tu.retireFadeS });
+        }
+        for (const c of this.candidates) {
+            const last = c.samples[c.samples.length - 1].p;
+            if (this.isRetiredSpot(last))
+                continue;
+            const ready = this.phase === "waiting" && inRect(last, this.hole.teeZone, 1);
+            balls.push({ p: last, role: ready ? "ready" : "other", opacity: 1 });
+        }
+        let active = null;
+        if (this.active) {
+            const a = this.active;
+            const k = fitVelocity(a.samples);
+            const p = k?.p ?? a.samples[a.samples.length - 1].p;
+            balls.push({ p, role: "active", opacity: 1 });
+            active = {
+                p,
+                v: k?.v ?? { x: 0, y: 0 },
+                speed: k?.speed ?? 0,
+                distanceToEdge: this.edgeDist(p),
+                closestApproach: a.closest,
+                elapsed: t - a.startT,
+                start: a.start,
+                trail: a.samples,
+            };
+        }
+        return { phase: this.phase, t, strokes: this.strokes, active, balls };
+    }
+}

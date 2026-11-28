@@ -18,7 +18,9 @@ export function setPasscode(v) {
   }
 }
 
-export class AuthError extends Error {}
+export class AuthError extends Error {
+  name = "AuthError";
+}
 
 export async function fetchModels() {
   const res = await fetch("/api/models");

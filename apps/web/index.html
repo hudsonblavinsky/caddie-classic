@@ -3,70 +3,133 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Caddie Classic · Model Lab</title>
+    <title>The Caddie Classic</title>
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Ccircle cx='32' cy='32' r='26' fill='%23f2f5f3'/%3E%3C/svg%3E" />
     <link rel="stylesheet" href="/lab/lab.css" />
   </head>
   <body>
-    <header>
-      <h1>Caddie Classic <span class="tag">Model Lab</span></h1>
-      <p class="sub">Upload a putting video to see how well the Roboflow ball model finds and follows the ball.</p>
+    <header class="top">
+      <h1>The Caddie Classic</h1>
+      <nav class="tabs" role="tablist">
+        <button id="tab-upload" class="tab active" role="tab" aria-selected="true">Upload a video</button>
+        <button id="tab-live" class="tab" role="tab" aria-selected="false">Live camera</button>
+      </nav>
+      <label id="pass-row" class="pass" hidden>Passcode <input id="pass" type="password" autocomplete="current-password" /></label>
     </header>
 
-    <main>
-      <section class="card">
-        <button id="drop" class="drop" type="button">
-          <strong>Drop a video here</strong>
-          <span>or click to choose one (MP4 or MOV)</span>
-        </button>
-        <input id="file" type="file" accept="video/*,.mov,.mp4,.m4v" hidden />
-
-        <div id="setup" class="setup" hidden>
-          <div class="file-name" id="file-name"></div>
-          <label>Model
-            <select id="model"></select>
-          </label>
-          <label>Frames to check
-            <select id="fps">
-              <option value="5">5 per second (fastest)</option>
-              <option value="10" selected>10 per second</option>
-              <option value="15">15 per second</option>
-              <option value="30">30 per second (most detail)</option>
-            </select>
-          </label>
-          <label id="pass-row" hidden>Passcode
-            <input id="pass" type="password" autocomplete="current-password" />
-          </label>
-          <div class="actions">
+    <main class="layout">
+      <section class="left">
+        <!-- Upload source -->
+        <div id="upload-card" class="card">
+          <button id="drop" class="drop" type="button">
+            <strong>Drop a putting video here</strong>
+            <span>or click to choose one (MP4 or MOV)</span>
+          </button>
+          <input id="file" type="file" accept="video/*,.mov,.mp4,.m4v" hidden />
+          <div id="upload-setup" class="row" hidden>
+            <span class="file-name" id="file-name"></span>
+            <label>Model <select id="model"></select></label>
+            <label>Frames to check
+              <select id="fps">
+                <option value="5">5 / second</option>
+                <option value="10" selected>10 / second</option>
+                <option value="15">15 / second</option>
+                <option value="30">30 / second</option>
+              </select>
+            </label>
             <button id="start" class="primary" type="button">Run model</button>
             <button id="cancel" type="button" hidden>Stop</button>
           </div>
           <p class="hint" id="estimate"></p>
+          <div id="progress" class="progress" hidden>
+            <div class="bar"><div id="progress-bar"></div></div>
+            <span id="progress-text"></span>
+          </div>
         </div>
 
-        <div id="progress" class="progress" hidden>
-          <div class="bar"><div id="progress-bar"></div></div>
-          <span id="progress-text"></span>
+        <!-- Live source -->
+        <div id="live-card" class="card" hidden>
+          <div class="row">
+            <label class="grow">Live camera (Roboflow stream job)
+              <select id="job"><option value="">Press "Find streams"</option></select>
+            </label>
+            <button id="find-jobs" type="button">Find streams</button>
+            <button id="connect" class="primary" type="button">Connect</button>
+            <button id="disconnect" type="button" hidden>Disconnect</button>
+          </div>
+          <p class="hint"><span id="live-status" class="status">Not connected</span></p>
+          <details class="help">
+            <summary>How to put your phone on the stream</summary>
+            <ol>
+              <li>In Roboflow, open <b>Cloud Streaming</b>, add a new <b>RTMP</b> camera (e.g. "Caddie phone") and copy its stream URL.</li>
+              <li>In <b>Larix Broadcaster</b>: Settings → Connections → New connection, paste the URL, save, then tap record.</li>
+              <li>In Roboflow, run the <b>Caddie Classic – Putt Tracker</b> Workflow on that camera.</li>
+              <li>Come back here, press <b>Find streams</b>, pick it and press <b>Connect</b>.</li>
+            </ol>
+          </details>
         </div>
+
         <p id="error" class="error" role="alert" hidden></p>
+
+        <div id="stage-wrap" class="stage-wrap" hidden>
+          <div class="stage" id="stage">
+            <video id="video" playsinline muted></video>
+            <canvas id="overlay"></canvas>
+            <div id="setup-banner" class="setup-banner" hidden>
+              <span id="setup-step"></span>
+              <button id="setup-undo" type="button">Undo click</button>
+              <button id="setup-cancel" type="button">Cancel</button>
+            </div>
+            <div id="popup" class="popup" hidden></div>
+          </div>
+          <canvas id="timeline" class="timeline" title="Click to jump. Green = ball found, brown = no ball, red = error"></canvas>
+          <div class="controls">
+            <label>Only count balls the model is at least
+              <input id="conf" type="range" min="30" max="95" value="50" />
+              <span id="conf-value">50%</span> sure
+            </label>
+            <button id="download" type="button" hidden>Download detections</button>
+          </div>
+          <dl id="stats" class="stats"></dl>
+        </div>
       </section>
 
-      <section id="player" class="player" hidden>
-        <div class="stage">
-          <video id="video" controls playsinline muted></video>
-          <canvas id="overlay"></canvas>
+      <aside class="right">
+        <div class="card">
+          <h2>Scorecard</h2>
+          <div id="scorecard"></div>
+          <div class="buttons">
+            <button id="redo" type="button" title="Doesn't count the last putt, so the same player goes again">Redo last putt</button>
+            <button id="count-holed" type="button">Count last as holed</button>
+            <button id="new-round" class="primary" type="button">New round</button>
+          </div>
+          <div class="names">
+            <label>Player 1 <input id="p1" value="Player 1" maxlength="20" /></label>
+            <label>Player 2 <input id="p2" value="Player 2" maxlength="20" /></label>
+          </div>
+          <p class="hint">Players take turns, 3 putts each. Lowest total distance to the hole wins.</p>
         </div>
-        <canvas id="timeline" class="timeline" title="Click to jump. Green = ball found, brown = no ball, red = error"></canvas>
-        <div class="controls">
-          <label>Show detections above
-            <input id="conf" type="range" min="30" max="95" value="30" />
-            <span id="conf-value">30%</span>
+
+        <div class="card">
+          <h2>Hole setup</h2>
+          <p id="setup-status" class="hint">Not set up yet. Until you set up the hole, the page only finds balls.</p>
+          <div class="row">
+            <label>Mat width (ft) <input id="mat-w" type="number" min="1" max="40" step="0.5" /></label>
+            <label>Mat length (ft) <input id="mat-l" type="number" min="1" max="60" step="0.5" /></label>
+          </div>
+          <label>Target
+            <select id="hole-type">
+              <option value="cup">Cup (fast balls can lip out)</option>
+              <option value="ramp">Putt-return ramp (catches fast balls)</option>
+            </select>
           </label>
-          <label class="check"><input id="labels" type="checkbox" checked /> Labels</label>
-          <button id="download" type="button" hidden>Download detections (JSON)</button>
+          <div class="buttons">
+            <button id="setup-start" class="primary" type="button">Set up hole</button>
+            <button id="setup-clear" type="button">Clear</button>
+          </div>
+          <p class="hint">You'll click the 4 corners of the mat, the hole's centre and edge, then where players putt from.</p>
         </div>
-        <dl id="stats" class="stats"></dl>
-        <p class="legend">Circles = ball found in that frame · lines = the ball's path over the last 1.5 s · #number = which ball</p>
-      </section>
+      </aside>
     </main>
 
     <footer>Powered by Roboflow · RF-DETR ball model</footer>

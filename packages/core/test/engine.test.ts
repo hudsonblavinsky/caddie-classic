@@ -47,3 +47,11 @@ test("odds climb on a good putt and collapse on a weak one", () => {
   assert.ok(weak.odds[weak.odds.length - 1]! < 0.1);
   assert.ok((weak.finished.calledEarlyS ?? 0) > 0.5, "caddie called the miss early");
 });
+
+test("cheap mode (rolls: 0) still scores putts without odds", () => {
+  const engine = new GameEngine(hole, { rolls: 0 });
+  const { finished, odds } = play(engine, synthPutt({ hole, v0: { x: 0, y: -speedForDistance(77 - 25) } }).frames);
+  assert.equal(finished.outcome, "missed");
+  assert.equal(odds.length, 0);
+  assert.equal(finished.stayedInRoute, true);
+});

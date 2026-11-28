@@ -1,41 +1,32 @@
-// Model Lab: upload a video, run the ball model on sampled frames, play it back with detections.
-import { AuthError, detectFrame, fetchModels, getPasscode, setPasscode } from "./api.js";
+// The Caddie Classic web app: upload a video or connect a live Roboflow stream, set up the hole,
+// and play a two-player closest-to-the-hole round with a live scorecard.
+import { fetchModels, getPasscode, setPasscode } from "./api.js";
+import { computeRound, PUTTS_PER_PLAYER } from "./game/round.js";
+import { GameRunner } from "./game/runner.js";
+import { buildGameSetup, SETUP_STEPS } from "./game/setup.js";
 import { drawOverlay, drawTimeline } from "./overlay.js";
-import { FrameSampler } from "./sampler.js";
+import { LiveStream, listStreamJobs } from "./sources/live.js";
+import { plannedTimes, processVideo, CONCURRENCY } from "./sources/upload.js";
+import { renderScorecard, showMessage, showPuttPopup, showWinnerPopup } from "./ui/scorecard.js";
+import { clientToVideo, drawGame, drawRawDets, drawSetupMarks, prepareCanvas } from "./ui/stage.js";
 import { buildTracks, summarize } from "./tracker.js";
 
-const MAX_FRAMES = 1200; // safety cap per run (credits)
-const CONCURRENCY = 6;
-
 const $ = (id) => document.getElementById(id);
-const els = {
-  drop: $("drop"),
-  file: $("file"),
-  setup: $("setup"),
-  fileName: $("file-name"),
-  model: $("model"),
-  fps: $("fps"),
-  estimate: $("estimate"),
-  start: $("start"),
-  cancel: $("cancel"),
-  passRow: $("pass-row"),
-  pass: $("pass"),
-  player: $("player"),
-  video: $("video"),
-  overlay: $("overlay"),
-  timeline: $("timeline"),
-  progress: $("progress"),
-  progressBar: $("progress-bar"),
-  progressText: $("progress-text"),
-  stats: $("stats"),
-  conf: $("conf"),
-  confValue: $("conf-value"),
-  labels: $("labels"),
-  download: $("download"),
-  error: $("error"),
-};
+const el = Object.fromEntries(
+  [
+    "tab-upload", "tab-live", "pass-row", "pass", "upload-card", "live-card", "drop", "file", "upload-setup", "file-name",
+    "model", "fps", "start", "cancel", "estimate", "progress", "progress-bar", "progress-text", "job", "find-jobs",
+    "connect", "disconnect", "live-status", "error", "stage-wrap", "stage", "video", "overlay", "setup-banner",
+    "setup-step", "setup-undo", "setup-cancel", "popup", "timeline", "conf", "conf-value", "download", "stats",
+    "scorecard", "redo", "count-holed", "new-round", "p1", "p2", "setup-status", "mat-w", "mat-l", "hole-type",
+    "setup-start", "setup-clear",
+  ].map((id) => [id.replace(/-(\w)/g, (_, c) => c.toUpperCase()), $(id)]),
+);
 
 const state = {
+  mode: "upload",
+  minConfidence: 0.5,
+  // upload
   file: null,
   url: null,
   meta: null,
@@ -43,36 +34,250 @@ const state = {
   tracks: [],
   step: 0.1,
   model: "v2",
-  minConfidence: 0.3,
-  showLabels: true,
-  trailS: 1.5,
-  running: false,
+  processing: false,
+  processed: false,
   abort: null,
   apiMs: [],
   errors: 0,
+  // live
+  live: null,
+  liveDets: [],
+  // game
+  setupClicks: null,
+  game: null, // { setup, runner }
+  settingUp: false,
+  setupPoints: [],
+  overrides: {},
+  roundFrom: 0,
+  poppedIds: new Set(),
+  winnerShownFor: null,
+  lastRoundSig: "",
 };
 
+const perPlayer = PUTTS_PER_PLAYER;
+const passcode = () => el.pass.value.trim();
+const players = () => [el.p1.value.trim() || "Player 1", el.p2.value.trim() || "Player 2"];
+
 function showError(msg) {
-  els.error.textContent = msg;
-  els.error.hidden = !msg;
+  el.error.textContent = msg || "";
+  el.error.hidden = !msg;
 }
 
-function fmt(n, d = 0) {
-  return Number.isFinite(n) ? n.toFixed(d) : "—";
-}
+// ---------- persistence ----------
+const store = {
+  get(k) {
+    try {
+      return JSON.parse(localStorage.getItem(k) || "null");
+    } catch {
+      return null;
+    }
+  },
+  set(k, v) {
+    try {
+      localStorage.setItem(k, JSON.stringify(v));
+    } catch {
+      /* storage unavailable */
+    }
+  },
+};
+const setupKey = () => `caddie-setup-${state.mode}`;
 
+// ---------- init ----------
 async function init() {
+  el.pass.value = getPasscode();
+  const prefs = store.get("caddie-prefs") || {};
+  if (prefs.matW) el.matW.value = prefs.matW;
+  if (prefs.matL) el.matL.value = prefs.matL;
+  if (prefs.p1) el.p1.value = prefs.p1;
+  if (prefs.p2) el.p2.value = prefs.p2;
   try {
     const info = await fetchModels();
-    els.model.innerHTML = info.models.map((m) => `<option value="${m.id}">${m.label}</option>`).join("");
-    els.passRow.hidden = !info.passcodeRequired;
-    els.pass.value = getPasscode();
+    el.model.innerHTML = info.models.map((m) => `<option value="${m.id}">${m.label}</option>`).join("");
+    el.passRow.hidden = !info.passcodeRequired;
     if (!info.configured) showError("The server isn't connected to Roboflow yet (missing API key).");
   } catch (e) {
     showError(e.message);
   }
+  setMode("upload");
+  requestAnimationFrame(frame);
 }
 
+function savePrefs() {
+  store.set("caddie-prefs", { matW: el.matW.value, matL: el.matL.value, p1: el.p1.value, p2: el.p2.value });
+  setPasscode(passcode());
+}
+
+// ---------- mode ----------
+function setMode(mode) {
+  if (state.mode === "live" && mode !== "live") disconnectLive();
+  state.mode = mode;
+  el.tabUpload.classList.toggle("active", mode === "upload");
+  el.tabLive.classList.toggle("active", mode === "live");
+  el.tabUpload.setAttribute("aria-selected", String(mode === "upload"));
+  el.tabLive.setAttribute("aria-selected", String(mode === "live"));
+  el.uploadCard.hidden = mode !== "upload";
+  el.liveCard.hidden = mode !== "live";
+  el.timeline.hidden = mode !== "upload";
+  el.stats.hidden = mode !== "upload";
+  el.download.hidden = mode !== "upload" || !state.processed;
+  el.video.controls = mode === "upload";
+  if (mode === "upload" && state.url && !el.video.src) {
+    el.video.srcObject = null;
+    el.video.src = state.url;
+  }
+  el.stageWrap.hidden = mode === "upload" ? !state.meta : !state.live;
+  showError("");
+  state.game = null;
+  state.setupClicks = store.get(setupKey());
+  tryRestoreSetup();
+  resetRound();
+}
+
+// ---------- hole setup ----------
+function frameSize() {
+  return { w: el.video.videoWidth, h: el.video.videoHeight };
+}
+
+function tryRestoreSetup() {
+  const c = state.setupClicks;
+  const { w, h } = frameSize();
+  if (!c || !w) {
+    updateSetupStatus();
+    return;
+  }
+  if (c.frameWidth !== w || c.frameHeight !== h) {
+    state.game = null;
+    updateSetupStatus(`Saved setup was for a ${c.frameWidth}×${c.frameHeight} picture; this one is ${w}×${h}. Set up the hole again.`);
+    return;
+  }
+  try {
+    const setup = buildGameSetup(c);
+    state.game = { setup, runner: new GameRunner(setup, { minConfidence: state.minConfidence }) };
+    updateSetupStatus();
+  } catch (e) {
+    state.game = null;
+    updateSetupStatus(e.message);
+  }
+}
+
+function updateSetupStatus(msg) {
+  if (msg) el.setupStatus.textContent = msg;
+  else if (state.game) {
+    const d = state.game.setup.distanceIn;
+    el.setupStatus.textContent = `Set up ✓  Tee to hole: ${Math.floor(d / 12)} ft ${Math.round(d % 12)} in. Hole: ${(state.game.setup.hole.radius * 2).toFixed(1)} in wide.`;
+  } else el.setupStatus.textContent = "Not set up yet. Until you set up the hole, the page only finds balls.";
+}
+
+function startSetup() {
+  const w = Number(el.matW.value);
+  const l = Number(el.matL.value);
+  if (!(w > 0 && l > 0)) {
+    showError("First type the mat's width and length in feet (Hole setup panel), then press Set up hole.");
+    el.matW.focus();
+    return;
+  }
+  if (!el.video.videoWidth) {
+    showError(state.mode === "upload" ? "Load a video first." : "Connect to the live camera first.");
+    return;
+  }
+  showError("");
+  savePrefs();
+  if (state.mode === "upload") el.video.pause();
+  state.settingUp = true;
+  state.setupPoints = [];
+  el.overlay.classList.add("clickable");
+  el.setupBanner.hidden = false;
+  updateSetupBanner();
+}
+
+function updateSetupBanner() {
+  const step = SETUP_STEPS[state.setupPoints.length];
+  el.setupStep.textContent = step ? `Step ${state.setupPoints.length + 1} of ${SETUP_STEPS.length}: ${step.label}` : "";
+}
+
+function endSetup() {
+  state.settingUp = false;
+  el.overlay.classList.remove("clickable");
+  el.setupBanner.hidden = true;
+}
+
+function onSetupClick(e) {
+  if (!state.settingUp) return;
+  const p = clientToVideo(el.video, e.clientX, e.clientY);
+  const { w, h } = frameSize();
+  if (p.x < 0 || p.y < 0 || p.x > w || p.y > h) return;
+  const key = SETUP_STEPS[state.setupPoints.length].key;
+  const kind = key.startsWith("corner") ? "corner" : key === "tee" ? "tee" : "hole";
+  state.setupPoints.push({ ...p, kind, key });
+  if (state.setupPoints.length < SETUP_STEPS.length) {
+    updateSetupBanner();
+    return;
+  }
+  const byKey = Object.fromEntries(state.setupPoints.map((q) => [q.key, { x: q.x, y: q.y }]));
+  const clicks = {
+    frameWidth: w,
+    frameHeight: h,
+    corners: [byKey.corner0, byKey.corner1, byKey.corner2, byKey.corner3],
+    widthFt: Number(el.matW.value),
+    lengthFt: Number(el.matL.value),
+    holeCenter: byKey.holeCenter,
+    holeEdge: byKey.holeEdge,
+    tee: byKey.tee,
+    holeType: el.holeType.value,
+  };
+  endSetup();
+  try {
+    const setup = buildGameSetup(clicks);
+    state.setupClicks = clicks;
+    store.set(setupKey(), clicks);
+    state.game = { setup, runner: new GameRunner(setup, { minConfidence: state.minConfidence }) };
+    updateSetupStatus();
+    resetRound();
+  } catch (err) {
+    showError(`Setup didn't work: ${err.message}. Try again and click the corners in order.`);
+  }
+}
+
+// ---------- round ----------
+function resetRound() {
+  state.overrides = {};
+  state.roundFrom = state.game ? state.game.runner.results.length : 0;
+  state.poppedIds = new Set();
+  state.winnerShownFor = null;
+  state.lastRoundSig = "";
+  updateRound(true);
+}
+
+function currentRound() {
+  const results = state.game ? state.game.runner.results.slice(Math.min(state.roundFrom, state.game.runner.results.length)) : [];
+  return { round: computeRound(results, state.overrides, { players: players(), puttsPerPlayer: perPlayer }), results };
+}
+
+function updateRound(force = false) {
+  const { round, results } = currentRound();
+  const sig = JSON.stringify([results.map((r) => r.id), state.overrides, round.players]);
+  if (!force && sig === state.lastRoundSig) return;
+  state.lastRoundSig = sig;
+  renderScorecard(el.scorecard, round, perPlayer);
+  el.redo.disabled = round.lastCountedId === null;
+  el.countHoled.disabled = results.length === 0;
+
+  // Pop-ups for newly finished putts
+  for (const l of round.log) {
+    if (state.poppedIds.has(l.id)) continue;
+    state.poppedIds.add(l.id);
+    const fresh = state.mode === "live" || (!el.video.paused && Math.abs(el.video.currentTime - l.result.endT) < 1.5);
+    if (!fresh) continue;
+    if (l.status === "counted") showPuttPopup(el.popup, l.entry, round.players[l.entry.playerIdx], perPlayer);
+    else if (l.status === "lost") showMessage(el.popup, "Lost sight of the ball. That one doesn't count; putt again.");
+  }
+  if (round.done && state.winnerShownFor !== sig) {
+    state.winnerShownFor = sig;
+    setTimeout(() => showWinnerPopup(el.popup, currentRound().round), 4000);
+  }
+}
+
+// ---------- upload source ----------
 function pickFile(file) {
   if (!file) return;
   if (!file.type.startsWith("video/") && !/\.(mov|mp4|m4v|webm)$/i.test(file.name)) {
@@ -85,169 +290,106 @@ function pickFile(file) {
   state.url = URL.createObjectURL(file);
   state.samples = [];
   state.tracks = [];
-  els.fileName.textContent = file.name;
-  els.video.src = state.url;
-  els.video.onloadedmetadata = () => {
-    state.meta = { width: els.video.videoWidth, height: els.video.videoHeight, duration: els.video.duration };
+  state.processed = false;
+  el.fileName.textContent = file.name;
+  el.video.srcObject = null;
+  el.video.src = state.url;
+  el.video.onloadedmetadata = () => {
+    state.meta = { width: el.video.videoWidth, height: el.video.videoHeight, duration: el.video.duration };
+    el.uploadSetup.hidden = false;
+    el.stageWrap.hidden = false;
+    el.download.hidden = true;
     updateEstimate();
-    els.setup.hidden = false;
-    els.player.hidden = false;
-    els.download.hidden = true;
     renderStats();
-    redraw();
+    tryRestoreSetup();
+    resetRound();
   };
-  els.video.onerror = () => showError("The browser can't play this video. Try exporting it as H.264 MP4 (iPhone: Settings → Camera → Formats → Most Compatible).");
-}
-
-function plannedTimes() {
-  const fps = Number(els.fps.value);
-  const step = 1 / fps;
-  const dur = state.meta?.duration ?? 0;
-  const times = [];
-  for (let t = 0; t < dur - 1e-3 && times.length < MAX_FRAMES; t += step) times.push(Number(t.toFixed(4)));
-  return { times, step, capped: dur / step > MAX_FRAMES };
+  el.video.onerror = () =>
+    showError("The browser can't play this video. Export it as H.264 MP4 (iPhone: Settings → Camera → Formats → Most Compatible).");
 }
 
 function updateEstimate() {
   if (!state.meta) return;
-  const { times, capped } = plannedTimes();
+  const { times, capped } = plannedTimes(state.meta.duration, Number(el.fps.value));
   const secs = Math.ceil((times.length * 0.35) / CONCURRENCY);
-  els.estimate.textContent =
-    `${fmt(state.meta.duration, 1)} s video · ${state.meta.width}×${state.meta.height} · ` +
-    `${times.length} frames to check (~${secs < 60 ? `${secs} s` : `${Math.ceil(secs / 60)} min`})` +
-    (capped ? ` · capped at the first ${MAX_FRAMES} frames` : "");
+  el.estimate.textContent =
+    `${state.meta.duration.toFixed(1)} s · ${state.meta.width}×${state.meta.height} · ${times.length} frames to check ` +
+    `(about ${secs < 60 ? `${secs} s` : `${Math.ceil(secs / 60)} min`})` +
+    (capped ? ` · only the first ${times.length} frames` : "");
 }
 
-async function run() {
-  if (state.running || !state.meta) return;
+async function runModel() {
+  if (state.processing || !state.meta) return;
   showError("");
-  setPasscode(els.pass.value.trim());
-  const { times, step } = plannedTimes();
+  savePrefs();
+  const { times, step } = plannedTimes(state.meta.duration, Number(el.fps.value));
   state.step = step;
-  state.model = els.model.value;
+  state.model = el.model.value;
   state.samples = times.map((t) => ({ t, dets: null, error: null }));
   state.tracks = [];
-  state.apiMs = [];
-  state.errors = 0;
-  state.running = true;
+  state.processing = true;
+  state.processed = false;
   state.abort = new AbortController();
-  els.start.disabled = true;
-  els.cancel.hidden = false;
-  els.progress.hidden = false;
-  els.download.hidden = true;
-
-  const sampler = new FrameSampler(state.url, { maxWidth: 1280, quality: 0.85 });
-  const passcode = els.pass.value.trim();
-  let inFlight = 0;
-  let finished = 0;
-  let fatal = null;
-  const wake = [];
-  const waitSlot = () => (inFlight < CONCURRENCY ? Promise.resolve() : new Promise((r) => wake.push(r)));
-
-  const onDone = () => {
-    inFlight--;
-    finished++;
-    wake.shift()?.();
-    progress(finished, times.length);
-    if (finished % 10 === 0 || finished === times.length) {
-      retrack();
-      renderStats();
-      redraw();
-    }
-  };
-
-  try {
-    await sampler.open();
-    const inv = 1 / sampler.scale;
-    const pending = [];
-    for (let i = 0; i < times.length; i++) {
-      if (fatal || state.abort.signal.aborted) break;
-      await waitSlot();
-      const image = await sampler.frameAt(times[i]);
-      inFlight++;
-      const sample = state.samples[i];
-      pending.push(
-        detectFrame({ image, model: state.model, t: sample.t, passcode, signal: state.abort.signal })
-          .then((r) => {
-            state.apiMs.push(r.ms);
-            sample.dets = r.predictions.map((p) => ({
-              x: p.x * inv,
-              y: p.y * inv,
-              width: p.width * inv,
-              height: p.height * inv,
-              confidence: p.confidence,
-            }));
-          })
-          .catch((e) => {
-            if (e.name === "AbortError") return;
-            if (e instanceof AuthError) fatal = e;
-            sample.error = e.message;
-            state.errors++;
-          })
-          .finally(onDone),
-      );
-    }
-    await Promise.all(pending);
-  } catch (e) {
-    fatal = e;
-  } finally {
-    sampler.close();
-    state.running = false;
-    els.start.disabled = false;
-    els.cancel.hidden = true;
-    retrack();
-    renderStats();
-    redraw();
-    els.download.hidden = !state.samples.some((s) => s.dets);
+  el.start.disabled = true;
+  el.cancel.hidden = false;
+  el.progress.hidden = false;
+  el.download.hidden = true;
+  const res = await processVideo({
+    url: state.url,
+    samples: state.samples,
+    model: state.model,
+    passcode: passcode(),
+    signal: state.abort.signal,
+    onProgress: (done, total) => {
+      el.progressBar.style.width = `${(done / total) * 100}%`;
+      el.progressText.textContent = done === total ? `Done · ${total} frames checked` : `Checking frames… ${done} / ${total}`;
+      if (done % 10 === 0) renderStats();
+    },
+  });
+  state.processing = false;
+  state.processed = state.samples.some((s) => s.dets);
+  state.apiMs = res.apiMs;
+  state.errors = res.errors;
+  el.start.disabled = false;
+  el.cancel.hidden = true;
+  el.download.hidden = !state.processed;
+  retrack();
+  renderStats();
+  if (state.game) {
+    state.game.runner.reset();
+    resetRound();
   }
-  if (fatal) {
-    showError(fatal instanceof AuthError ? "Wrong passcode — check it and press Run again." : fatal.message);
-    if (fatal instanceof AuthError) els.passRow.hidden = false;
-  } else if (state.errors) {
-    const firstErr = state.samples.find((s) => s.error)?.error;
-    showError(`${state.errors} frame(s) failed${firstErr ? `: ${firstErr}` : ""}`);
+  if (res.fatal) {
+    const auth = res.fatal.name === "AuthError" || /passcode/i.test(res.fatal.message);
+    showError(auth ? "Wrong passcode. Check it (top right) and press Run model again." : res.fatal.message);
+    if (auth) el.passRow.hidden = false;
+  } else if (res.errors) {
+    const first = state.samples.find((s) => s.error)?.error;
+    showError(`${res.errors} frame(s) failed${first ? `: ${first}` : ""}`);
+  } else if (state.processed) {
+    el.video.currentTime = 0;
+    if (!state.game) showMessage(el.popup, "Done! Set up the hole (right) to start scoring, then press play.");
   }
 }
 
 function retrack() {
+  if (!state.meta) return;
   const diag = Math.hypot(state.meta.width, state.meta.height);
-  state.tracks = buildTracks(state.samples, {
-    gatePx: Math.max(40, 0.08 * diag),
-    maxGapS: Math.max(0.35, state.step * 3),
-    minConfidence: state.minConfidence,
-  });
-}
-
-function progress(done, total) {
-  const pct = total ? (done / total) * 100 : 0;
-  els.progressBar.style.width = `${pct}%`;
-  els.progressText.textContent = done === total ? `Done · ${total} frames checked` : `Checking frames… ${done} / ${total}`;
+  state.tracks = buildTracks(state.samples, { gatePx: Math.max(40, 0.08 * diag), maxGapS: Math.max(0.35, state.step * 3), minConfidence: state.minConfidence });
 }
 
 function renderStats() {
   const s = summarize(state.samples, state.minConfidence);
   const ms = state.apiMs.length ? state.apiMs.reduce((a, b) => a + b, 0) / state.apiMs.length : NaN;
-  const moving = state.tracks.filter((t) => t.points.length >= 3).length;
   const rows = [
     ["Frames checked", `${s.processed} / ${s.total}`],
     ["Frames with a ball", s.processed ? `${s.framesWithBall} (${Math.round(s.pctWithBall * 100)}%)` : "—"],
-    ["Average confidence", s.meanConfidence === null ? "—" : `${Math.round(s.meanConfidence * 100)}%`],
+    ["How sure, on average", s.meanConfidence === null ? "—" : `${Math.round(s.meanConfidence * 100)}%`],
     ["Most balls in one frame", s.processed ? String(s.maxBalls) : "—"],
-    ["Ball tracks (3+ frames)", s.processed ? String(moving) : "—"],
-    ["Model time per frame", Number.isFinite(ms) ? `${fmt(ms)} ms (incl. network)` : "—"],
+    ["Time per frame (incl. internet)", Number.isFinite(ms) ? `${Math.round(ms)} ms` : "—"],
     ["Failed frames", String(state.errors)],
   ];
-  els.stats.innerHTML = rows.map(([k, v]) => `<div><dt>${k}</dt><dd>${v}</dd></div>`).join("");
-}
-
-function redraw() {
-  drawOverlay(els.overlay, els.video, state);
-  drawTimeline(els.timeline, state.samples, state.meta?.duration ?? 0, els.video.currentTime, state.minConfidence);
-}
-
-function loop() {
-  redraw();
-  if (typeof els.video.requestVideoFrameCallback === "function") els.video.requestVideoFrameCallback(loop);
+  el.stats.innerHTML = rows.map(([k, v]) => `<div><dt>${k}</dt><dd>${v}</dd></div>`).join("");
 }
 
 function downloadJson() {
@@ -256,56 +398,205 @@ function downloadJson() {
     model: state.model,
     video: state.meta,
     sampleStepS: state.step,
+    setup: state.setupClicks,
     samples: state.samples.map((s) => ({ t: s.t, detections: s.dets, error: s.error })),
-    tracks: state.tracks,
+    putts: state.game?.runner.results ?? [],
   };
-  const blob = new Blob([JSON.stringify(out)], { type: "application/json" });
   const a = document.createElement("a");
-  a.href = URL.createObjectURL(blob);
+  a.href = URL.createObjectURL(new Blob([JSON.stringify(out)], { type: "application/json" }));
   a.download = `${(state.file?.name || "video").replace(/\.[^.]+$/, "")}-${state.model}-detections.json`;
   a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 }
 
-// Wiring
-els.drop.addEventListener("click", () => els.file.click());
-els.file.addEventListener("change", () => pickFile(els.file.files?.[0]));
+// ---------- live source ----------
+async function findJobs() {
+  showError("");
+  savePrefs();
+  el.findJobs.disabled = true;
+  try {
+    const jobs = await listStreamJobs(passcode());
+    const running = jobs.filter((j) => !/stop|cancel|fail|complete|ended/i.test(j.status));
+    const list = running.length ? running : jobs;
+    el.job.innerHTML = list.length
+      ? list
+          .map((j) => `<option value="${j.id}">${[j.source, j.workflow].filter(Boolean).join(" · ") || j.id} (${j.status})</option>`)
+          .join("")
+      : `<option value="">No streams found. Start one in Roboflow first</option>`;
+    const putt = list.find((j) => /putt/i.test(String(j.workflow)));
+    if (putt) el.job.value = putt.id;
+  } catch (e) {
+    showError(`Couldn't list streams: ${e.message}`);
+  } finally {
+    el.findJobs.disabled = false;
+  }
+}
+
+function setLiveStatus(text, level = "") {
+  el.liveStatus.textContent = text;
+  el.liveStatus.className = `status ${level}`;
+}
+
+async function connectLive() {
+  const jobId = el.job.value;
+  if (!jobId) {
+    showError('Press "Find streams" and pick your camera first.');
+    return;
+  }
+  showError("");
+  savePrefs();
+  disconnectLive();
+  el.video.removeAttribute("src");
+  el.video.load();
+  el.stageWrap.hidden = false;
+  el.connect.hidden = true;
+  el.disconnect.hidden = false;
+  el.video.onloadedmetadata = () => {
+    tryRestoreSetup();
+    updateRound(true);
+  };
+  state.live = new LiveStream({
+    jobId,
+    passcode: passcode(),
+    video: el.video,
+    imageOutput: "annotated",
+    ballOutput: "ball",
+    onStatus: setLiveStatus,
+    onDetections: (r) => {
+      const vw = el.video.videoWidth;
+      const k = r.imageWidth && vw ? vw / r.imageWidth : 1;
+      const dets = k === 1 ? r.dets : r.dets.map((d) => ({ x: d.x * k, y: d.y * k, width: d.width * k, height: d.height * k, confidence: d.confidence }));
+      state.liveDets = dets;
+      if (state.game && !state.settingUp) {
+        state.game.runner.push(r.t, dets);
+        updateRound();
+      }
+    },
+  });
+  try {
+    await state.live.start();
+  } catch (e) {
+    setLiveStatus(e.message, "bad");
+  }
+}
+
+function disconnectLive() {
+  state.live?.stop();
+  state.live = null;
+  state.liveDets = [];
+  el.connect.hidden = false;
+  el.disconnect.hidden = true;
+  setLiveStatus("Not connected");
+}
+
+// ---------- render loop ----------
+function frame() {
+  requestAnimationFrame(frame);
+  if (el.stageWrap.hidden) return;
+  const video = el.video;
+
+  if (state.mode === "upload" && state.game && state.processed) {
+    state.game.runner.replayTo(state.samples, video.currentTime);
+    updateRound();
+  }
+
+  if (state.settingUp) {
+    const ctx = prepareCanvas(el.overlay, video);
+    drawSetupMarks(ctx, video, state.setupPoints);
+  } else if (state.game) {
+    const ctx = prepareCanvas(el.overlay, video);
+    drawGame(ctx, video, state.game.setup, state.game.runner.snapshot, state.setupClicks?.corners);
+  } else if (state.mode === "upload") {
+    drawOverlay(el.overlay, video, { samples: state.samples, tracks: state.tracks, step: state.step, minConfidence: state.minConfidence, trailS: 1.5, showLabels: true });
+  } else {
+    const ctx = prepareCanvas(el.overlay, video);
+    drawRawDets(ctx, video, state.liveDets, state.minConfidence);
+  }
+  if (state.mode === "upload" && state.meta) drawTimeline(el.timeline, state.samples, state.meta.duration, video.currentTime, state.minConfidence);
+}
+
+// ---------- wiring ----------
+el.tabUpload.addEventListener("click", () => setMode("upload"));
+el.tabLive.addEventListener("click", () => setMode("live"));
+el.drop.addEventListener("click", () => el.file.click());
+el.file.addEventListener("change", () => pickFile(el.file.files?.[0]));
 ["dragenter", "dragover"].forEach((ev) =>
-  els.drop.addEventListener(ev, (e) => {
+  el.drop.addEventListener(ev, (e) => {
     e.preventDefault();
-    els.drop.classList.add("over");
+    el.drop.classList.add("over");
   }),
 );
-["dragleave", "drop"].forEach((ev) => els.drop.addEventListener(ev, () => els.drop.classList.remove("over")));
-els.drop.addEventListener("drop", (e) => {
+["dragleave", "drop"].forEach((ev) => el.drop.addEventListener(ev, () => el.drop.classList.remove("over")));
+el.drop.addEventListener("drop", (e) => {
   e.preventDefault();
   pickFile(e.dataTransfer?.files?.[0]);
 });
-els.fps.addEventListener("change", updateEstimate);
-els.start.addEventListener("click", run);
-els.cancel.addEventListener("click", () => state.abort?.abort());
-els.conf.addEventListener("input", () => {
-  state.minConfidence = Number(els.conf.value) / 100;
-  els.confValue.textContent = `${els.conf.value}%`;
-  if (state.meta) retrack();
+el.fps.addEventListener("change", updateEstimate);
+el.start.addEventListener("click", runModel);
+el.cancel.addEventListener("click", () => state.abort?.abort());
+el.download.addEventListener("click", downloadJson);
+el.findJobs.addEventListener("click", findJobs);
+el.connect.addEventListener("click", connectLive);
+el.disconnect.addEventListener("click", disconnectLive);
+el.conf.addEventListener("input", () => {
+  state.minConfidence = Number(el.conf.value) / 100;
+  el.confValue.textContent = `${el.conf.value}%`;
+  retrack();
   renderStats();
-  redraw();
+  if (state.game) {
+    state.game.runner.setMinConfidence(state.minConfidence);
+    if (state.mode === "upload") {
+      state.game.runner.reset();
+      state.lastRoundSig = "";
+    }
+  }
 });
-els.labels.addEventListener("change", () => {
-  state.showLabels = els.labels.checked;
-  redraw();
-});
-els.download.addEventListener("click", downloadJson);
-els.timeline.addEventListener("click", (e) => {
+el.timeline.addEventListener("click", (e) => {
   if (!state.meta) return;
-  const r = els.timeline.getBoundingClientRect();
-  els.video.currentTime = ((e.clientX - r.left) / r.width) * state.meta.duration;
+  const r = el.timeline.getBoundingClientRect();
+  el.video.currentTime = ((e.clientX - r.left) / r.width) * state.meta.duration;
 });
-els.video.addEventListener("seeked", redraw);
-els.video.addEventListener("play", loop);
-window.addEventListener("resize", redraw);
-setInterval(() => {
-  if (els.video.paused) redraw();
-}, 250);
+el.overlay.addEventListener("click", onSetupClick);
+el.setupStart.addEventListener("click", startSetup);
+el.setupCancel.addEventListener("click", endSetup);
+el.setupUndo.addEventListener("click", () => {
+  state.setupPoints.pop();
+  updateSetupBanner();
+});
+el.setupClear.addEventListener("click", () => {
+  state.setupClicks = null;
+  state.game = null;
+  store.set(setupKey(), null);
+  updateSetupStatus();
+  resetRound();
+});
+el.redo.addEventListener("click", () => {
+  const { round } = currentRound();
+  if (round.lastCountedId === null) return;
+  state.overrides = { ...state.overrides, [round.lastCountedId]: "void" };
+  updateRound(true);
+});
+el.countHoled.addEventListener("click", () => {
+  const { results } = currentRound();
+  const last = [...results].reverse().find((r) => state.overrides[r.id] !== "void");
+  if (!last) return;
+  state.overrides = { ...state.overrides, [last.id]: "holed" };
+  updateRound(true);
+});
+el.newRound.addEventListener("click", () => {
+  resetRound();
+  showMessage(el.popup, `New round! ${players()[0]} is up first.`);
+});
+[el.p1, el.p2].forEach((i) =>
+  i.addEventListener("input", () => {
+    savePrefs();
+    updateRound(true);
+  }),
+);
+[el.matW, el.matL].forEach((i) => i.addEventListener("change", savePrefs));
+el.pass.addEventListener("change", savePrefs);
+window.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && state.settingUp) endSetup();
+});
 
 init();

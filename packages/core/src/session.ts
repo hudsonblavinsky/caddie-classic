@@ -31,6 +31,8 @@ export interface SessionTuning {
   knockDist: number; // inches
   retireFadeS: number;
   candidateGate: number; // inches, for non-active balls
+  /** Fastest putt expected (in/s). Lets a resting ball be matched on the frame it's struck, even at low frame rates. */
+  maxBallSpeed: number;
   candidateTtlS: number;
 }
 
@@ -49,6 +51,7 @@ export const DEFAULT_TUNING: SessionTuning = {
   knockDist: 2,
   retireFadeS: 2,
   candidateGate: 4,
+  maxBallSpeed: 120,
   candidateTtlS: 1,
 };
 
@@ -217,7 +220,8 @@ export class PuttSession {
     for (const c of this.candidates) {
       const last = c.samples[c.samples.length - 1]!;
       let bestI = -1;
-      let bestD = tu.candidateGate + tu.gateFrames * (fitVelocity(c.samples)?.speed ?? 0) * dtFrame;
+      const fitted = fitVelocity(c.samples)?.speed ?? 0;
+      let bestD = tu.candidateGate + Math.max(tu.gateFrames * fitted, tu.maxBallSpeed) * dtFrame;
       unclaimed.forEach((p, i) => {
         const d = dist(p, last.p);
         if (d < bestD) {

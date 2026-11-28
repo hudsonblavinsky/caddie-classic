@@ -102,3 +102,10 @@ test("two putts in a row from fresh tee balls are both scored", () => {
   assert.equal(results.length, 2);
   assert.equal(last.strokes, 2);
 });
+
+test("a firm putt at a low frame rate (10 fps) is still picked up and holed", () => {
+  const p = synthPutt({ hole, v0: { x: 0, y: -speedForDistance(D + 14) }, fps: 10, jitter: 0.05 });
+  const { results } = run(new PuttSession(hole), p.frames);
+  assert.equal(results.length, 1);
+  assert.equal(results[0]!.outcome, "holed");
+});

@@ -11,6 +11,7 @@ import { PuttSession, type FrameInput, type PuttResult, type SessionEvent, type 
 import { dist, type Vec2 } from "./vec.ts";
 
 export interface EngineOptions {
+  /** Monte Carlo rolls per frame for live odds. 0 turns odds and the route corridor off (cheap mode). */
   rolls: number;
   noise: OddsNoise;
   /** Hide odds for the first N frames of a roll (speed fit is noisy). */
@@ -28,6 +29,8 @@ export const DEFAULT_ENGINE: EngineOptions = {
   seed: 1,
   tuning: {},
 };
+
+const emptyRoute = (): Route => ({ aimRad: 0, speed: 0, path: [], holed: false });
 
 export interface OddsPoint {
   t: number;
@@ -84,7 +87,7 @@ export class GameEngine {
     this.prm = { ...DEFAULT_SIM, decel: hole.decel, slope: hole.slope };
     this.rng = mulberry32(this.opts.seed);
     this.ema = new Ema(this.opts.emaAlpha);
-    this.route = planRoute(teeOf(hole), this.simHole, this.rails, this.prm);
+    this.route = this.opts.rolls > 0 ? planRoute(teeOf(hole), this.simHole, this.rails, this.prm) : emptyRoute();
   }
 
   setHole(hole: HoleConfig): void {
@@ -93,7 +96,7 @@ export class GameEngine {
     this.rails = railsOf(hole);
     this.simHole = { center: hole.center, radius: hole.radius, captureSpeed: hole.captureSpeed };
     this.prm = { ...DEFAULT_SIM, decel: hole.decel, slope: hole.slope };
-    this.route = planRoute(teeOf(hole), this.simHole, this.rails, this.prm);
+    this.route = this.opts.rolls > 0 ? planRoute(teeOf(hole), this.simHole, this.rails, this.prm) : emptyRoute();
     this.resetRoll();
   }
 
@@ -123,7 +126,9 @@ export class GameEngine {
 
     const live: LiveState = { odds: null, corridor: null, exitPoint: null, projectedPath: [], projectedRest: null };
     const a = snapshot.active;
-    if (a) {
+    if (a && this.opts.rolls <= 0) {
+      this.rollFrames++;
+    } else if (a) {
       this.rollFrames++;
       const state = { p: a.p, v: a.v };
       const o = estimateOdds(state, this.simHole, this.rails, this.prm, this.rng, this.opts.rolls, this.opts.noise);
