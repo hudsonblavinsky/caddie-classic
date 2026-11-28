@@ -7,6 +7,7 @@ import { buildGameSetup, SETUP_STEPS } from "./game/setup.js";
 import { drawOverlay, drawTimeline } from "./overlay.js";
 import { LiveStream, listStreamJobs } from "./sources/live.js";
 import { plannedTimes, processVideo, CONCURRENCY } from "./sources/upload.js";
+import { listCameras, WebcamSource } from "./sources/webcam.js";
 import { renderScorecard, showMessage, showPuttPopup, showWinnerPopup } from "./ui/scorecard.js";
 import { clientToVideo, drawGame, drawRawDets, drawSetupMarks, prepareCanvas } from "./ui/stage.js";
 import { buildTracks, summarize } from "./tracker.js";
@@ -14,7 +15,8 @@ import { buildTracks, summarize } from "./tracker.js";
 const $ = (id) => document.getElementById(id);
 const el = Object.fromEntries(
   [
-    "tab-upload", "tab-live", "pass-row", "pass", "upload-card", "live-card", "drop", "file", "upload-setup", "file-name",
+    "tab-upload", "tab-live", "tab-webcam", "webcam-card", "camera", "cam-model", "cam-start", "cam-stop", "cam-model-on",
+    "cam-status", "cam-stats", "pass-row", "pass", "upload-card", "live-card", "drop", "file", "upload-setup", "file-name",
     "model", "fps", "start", "cancel", "estimate", "progress", "progress-bar", "progress-text", "job", "find-jobs",
     "connect", "disconnect", "live-status", "error", "stage-wrap", "stage", "video", "overlay", "setup-banner",
     "setup-step", "setup-undo", "setup-cancel", "popup", "timeline", "conf", "conf-value", "download", "stats",
@@ -41,6 +43,7 @@ const state = {
   errors: 0,
   // live
   live: null,
+  webcam: null,
   liveDets: [],
   // game
   setupClicks: null,
@@ -93,6 +96,7 @@ async function init() {
   try {
     const info = await fetchModels();
     el.model.innerHTML = info.models.map((m) => `<option value="${m.id}">${m.label}</option>`).join("");
+    el.camModel.innerHTML = el.model.innerHTML;
     el.passRow.hidden = !info.passcodeRequired;
     if (!info.configured) showError("The server isn't connected to Roboflow yet (missing API key).");
   } catch (e) {
@@ -110,13 +114,16 @@ function savePrefs() {
 // ---------- mode ----------
 function setMode(mode) {
   if (state.mode === "live" && mode !== "live") disconnectLive();
+  if (state.mode === "webcam" && mode !== "webcam") stopWebcam();
   state.mode = mode;
-  el.tabUpload.classList.toggle("active", mode === "upload");
-  el.tabLive.classList.toggle("active", mode === "live");
-  el.tabUpload.setAttribute("aria-selected", String(mode === "upload"));
-  el.tabLive.setAttribute("aria-selected", String(mode === "live"));
+  for (const [m, tab] of [["upload", el.tabUpload], ["webcam", el.tabWebcam], ["live", el.tabLive]]) {
+    tab.classList.toggle("active", mode === m);
+    tab.setAttribute("aria-selected", String(mode === m));
+  }
   el.uploadCard.hidden = mode !== "upload";
+  el.webcamCard.hidden = mode !== "webcam";
   el.liveCard.hidden = mode !== "live";
+  if (mode === "webcam") refreshCameras();
   el.timeline.hidden = mode !== "upload";
   el.stats.hidden = mode !== "upload";
   el.download.hidden = mode !== "upload" || !state.processed;
@@ -125,7 +132,7 @@ function setMode(mode) {
     el.video.srcObject = null;
     el.video.src = state.url;
   }
-  el.stageWrap.hidden = mode === "upload" ? !state.meta : !state.live;
+  el.stageWrap.hidden = mode === "upload" ? !state.meta : mode === "webcam" ? !state.webcam : !state.live;
   showError("");
   state.game = null;
   state.setupClicks = store.get(setupKey());
@@ -177,7 +184,7 @@ function startSetup() {
     return;
   }
   if (!el.video.videoWidth) {
-    showError(state.mode === "upload" ? "Load a video first." : "Connect to the live camera first.");
+    showError(state.mode === "upload" ? "Load a video first." : state.mode === "webcam" ? "Start the camera first." : "Connect to the live camera first.");
     return;
   }
   showError("");
@@ -266,7 +273,7 @@ function updateRound(force = false) {
   for (const l of round.log) {
     if (state.poppedIds.has(l.id)) continue;
     state.poppedIds.add(l.id);
-    const fresh = state.mode === "live" || (!el.video.paused && Math.abs(el.video.currentTime - l.result.endT) < 1.5);
+    const fresh = state.mode !== "upload" || (!el.video.paused && Math.abs(el.video.currentTime - l.result.endT) < 1.5);
     if (!fresh) continue;
     if (l.status === "counted") showPuttPopup(el.popup, l.entry, round.players[l.entry.playerIdx], perPlayer);
     else if (l.status === "lost") showMessage(el.popup, "Lost sight of the ball. That one doesn't count; putt again.");
@@ -489,6 +496,75 @@ function disconnectLive() {
   setLiveStatus("Not connected");
 }
 
+// ---------- webcam source ----------
+async function refreshCameras() {
+  try {
+    const cams = await listCameras();
+    const current = el.camera.value;
+    el.camera.innerHTML =
+      `<option value="">Default camera</option>` + cams.filter((c) => c.id).map((c) => `<option value="${c.id}">${c.label}</option>`).join("");
+    if (cams.some((c) => c.id === current)) el.camera.value = current;
+  } catch {
+    /* keep default option */
+  }
+}
+
+function setCamStatus(text, level = "") {
+  el.camStatus.textContent = text;
+  el.camStatus.className = `status ${level}`;
+}
+
+async function startWebcam() {
+  showError("");
+  savePrefs();
+  if (!navigator.mediaDevices?.getUserMedia) {
+    showError("This browser can't use the camera here. Try Chrome or Safari.");
+    return;
+  }
+  stopWebcam();
+  el.stageWrap.hidden = false;
+  el.video.controls = false;
+  state.webcam = new WebcamSource({
+    video: el.video,
+    model: el.camModel.value || "v2",
+    passcode: passcode(),
+    onStatus: setCamStatus,
+    onStats: ({ fps, lagS }) => {
+      el.camStats.textContent = state.webcam?.modelOn ? `· model checking ${fps.toFixed(1)} frames/s, ${lagS.toFixed(1)} s behind` : "";
+    },
+    onDetections: ({ t, dets }) => {
+      state.liveDets = dets;
+      if (state.game && !state.settingUp) {
+        state.game.runner.push(t, dets);
+        updateRound();
+      }
+    },
+  });
+  state.webcam.setModelOn(el.camModelOn.checked);
+  try {
+    await state.webcam.start(el.camera.value || undefined);
+    el.camStart.hidden = true;
+    el.camStop.hidden = false;
+    await refreshCameras();
+    tryRestoreSetup();
+    updateRound(true);
+  } catch (e) {
+    setCamStatus("Camera off");
+    showError(e.name === "NotAllowedError" ? "Camera permission was blocked. Allow the camera for this site in your browser, then try again." : `Couldn't start the camera: ${e.message}`);
+    stopWebcam();
+  }
+}
+
+function stopWebcam() {
+  state.webcam?.stop();
+  state.webcam = null;
+  state.liveDets = [];
+  el.camStart.hidden = false;
+  el.camStop.hidden = true;
+  el.camStats.textContent = "";
+  setCamStatus("Camera off");
+}
+
 // ---------- render loop ----------
 function frame() {
   requestAnimationFrame(frame);
@@ -518,6 +594,18 @@ function frame() {
 // ---------- wiring ----------
 el.tabUpload.addEventListener("click", () => setMode("upload"));
 el.tabLive.addEventListener("click", () => setMode("live"));
+el.tabWebcam.addEventListener("click", () => setMode("webcam"));
+el.camStart.addEventListener("click", startWebcam);
+el.camStop.addEventListener("click", () => {
+  stopWebcam();
+  el.stageWrap.hidden = true;
+});
+el.camModel.addEventListener("change", () => state.webcam?.setModel(el.camModel.value));
+el.camModelOn.addEventListener("change", () => {
+  state.webcam?.setModelOn(el.camModelOn.checked);
+  if (!el.camModelOn.checked) state.liveDets = [];
+});
+el.camera.addEventListener("change", () => state.webcam && startWebcam());
 el.drop.addEventListener("click", () => el.file.click());
 el.file.addEventListener("change", () => pickFile(el.file.files?.[0]));
 ["dragenter", "dragover"].forEach((ev) =>

@@ -53,3 +53,16 @@ test("watch falls back through body shapes on 400", async () => {
   assert.equal(g.whepUrl, "https://w/whep?x=1");
   await assert.rejects(watchJob("j", "a", async () => json(403, { message: "nope" })), /403/);
 });
+
+test("webcam results are delivered in capture order, skipping failures", async () => {
+  globalThis.document ??= { createElement: () => ({ getContext: () => ({}) }) };
+  const { OrderedDelivery } = await import("../lab/sources/webcam.js");
+  const got = [];
+  const d = new OrderedDelivery((v) => got.push(v));
+  d.put(1, "b");
+  d.put(2, null);
+  assert.deepEqual(got, []);
+  d.put(0, "a");
+  d.put(3, "d");
+  assert.deepEqual(got, ["a", "b", "d"]);
+});

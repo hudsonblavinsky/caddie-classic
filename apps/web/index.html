@@ -12,7 +12,8 @@
       <h1>The Caddie Classic</h1>
       <nav class="tabs" role="tablist">
         <button id="tab-upload" class="tab active" role="tab" aria-selected="true">Upload a video</button>
-        <button id="tab-live" class="tab" role="tab" aria-selected="false">Live camera</button>
+        <button id="tab-webcam" class="tab" role="tab" aria-selected="false">Webcam</button>
+        <button id="tab-live" class="tab" role="tab" aria-selected="false">Phone stream</button>
       </nav>
       <label id="pass-row" class="pass" hidden>Passcode <input id="pass" type="password" autocomplete="current-password" /></label>
     </header>
@@ -45,6 +46,19 @@
             <div class="bar"><div id="progress-bar"></div></div>
             <span id="progress-text"></span>
           </div>
+        </div>
+
+        <!-- Webcam source -->
+        <div id="webcam-card" class="card" hidden>
+          <div class="row">
+            <label class="grow">Camera <select id="camera"><option value="">Default camera</option></select></label>
+            <label>Model <select id="cam-model"></select></label>
+            <button id="cam-start" class="primary" type="button">Start camera</button>
+            <button id="cam-stop" type="button" hidden>Stop</button>
+            <label class="check"><input id="cam-model-on" type="checkbox" checked /> Model on</label>
+          </div>
+          <p class="hint"><span id="cam-status" class="status">Camera off</span> <span id="cam-stats"></span></p>
+          <p class="hint">Runs your ball model on the camera a few times a second, slightly behind real time. Uses Roboflow credits while the model is on. On a phone, open this page and it uses the back camera.</p>
         </div>
 
         <!-- Live source -->

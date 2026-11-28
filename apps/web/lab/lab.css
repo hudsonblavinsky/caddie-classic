@@ -105,3 +105,4 @@ video { display: block; width: 100%; max-height: 72vh; background: #000; }
 .turn { margin: 10px 0 0; font-size: 15px; }
 
 footer { color: var(--dim); font-size: 12px; padding: 0 24px 24px; }
+.check { display: flex; align-items: center; gap: 6px; flex-direction: row; cursor: pointer; }
