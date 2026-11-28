@@ -1,0 +1,13 @@
+{
+  "name": "@caddie/web",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Hosted side of the Caddie Classic (Vercel). Today: the Model Lab video tester. Phase 4: players, leaderboards, leads.",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.js"
+  }
+}

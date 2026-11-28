@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Caddie Classic · Model Lab</title>
+    <link rel="stylesheet" href="/lab/lab.css" />
+  </head>
+  <body>
+    <header>
+      <h1>Caddie Classic <span class="tag">Model Lab</span></h1>
+      <p class="sub">Upload a putting video to see how well the Roboflow ball model finds and follows the ball.</p>
+    </header>
+
+    <main>
+      <section class="card">
+        <button id="drop" class="drop" type="button">
+          <strong>Drop a video here</strong>
+          <span>or click to choose one (MP4 or MOV)</span>
+        </button>
+        <input id="file" type="file" accept="video/*,.mov,.mp4,.m4v" hidden />
+
+        <div id="setup" class="setup" hidden>
+          <div class="file-name" id="file-name"></div>
+          <label>Model
+            <select id="model"></select>
+          </label>
+          <label>Frames to check
+            <select id="fps">
+              <option value="5">5 per second (fastest)</option>
+              <option value="10" selected>10 per second</option>
+              <option value="15">15 per second</option>
+              <option value="30">30 per second (most detail)</option>
+            </select>
+          </label>
+          <label id="pass-row" hidden>Passcode
+            <input id="pass" type="password" autocomplete="current-password" />
+          </label>
+          <div class="actions">
+            <button id="start" class="primary" type="button">Run model</button>
+            <button id="cancel" type="button" hidden>Stop</button>
+          </div>
+          <p class="hint" id="estimate"></p>
+        </div>
+
+        <div id="progress" class="progress" hidden>
+          <div class="bar"><div id="progress-bar"></div></div>
+          <span id="progress-text"></span>
+        </div>
+        <p id="error" class="error" role="alert" hidden></p>
+      </section>
+
+      <section id="player" class="player" hidden>
+        <div class="stage">
+          <video id="video" controls playsinline muted></video>
+          <canvas id="overlay"></canvas>
+        </div>
+        <canvas id="timeline" class="timeline" title="Click to jump. Green = ball found, brown = no ball, red = error"></canvas>
+        <div class="controls">
+          <label>Show detections above
+            <input id="conf" type="range" min="30" max="95" value="30" />
+            <span id="conf-value">30%</span>
+          </label>
+          <label class="check"><input id="labels" type="checkbox" checked /> Labels</label>
+          <button id="download" type="button" hidden>Download detections (JSON)</button>
+        </div>
+        <dl id="stats" class="stats"></dl>
+        <p class="legend">Circles = ball found in that frame · lines = the ball's path over the last 1.5 s · #number = which ball</p>
+      </section>
+    </main>
+
+    <footer>Powered by Roboflow · RF-DETR ball model</footer>
+    <script type="module" src="/lab/app.js"></script>
+  </body>
+</html>
