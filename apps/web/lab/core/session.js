@@ -9,6 +9,8 @@ export const DEFAULT_TUNING = {
     requireTowardHole: false,
     towardCos: 0.34,
     minTravel: 0,
+    confirmS: 0.5,
+    minLaunchSpeed: 0,
     stopSpeed: 3,
     stopHoldS: 0.3,
     missToleranceS: 0.9,
@@ -100,33 +102,42 @@ export class PuttSession {
             else {
                 a.missFrames++;
             }
-            this.advanceActive(frame.t, events);
+            this.advanceActive(frame.t, events, frame.balls);
         }
         // 2. Associate remaining detections with candidate (non-active) balls. Only confident
         //    detections can become candidates (and so start a putt).
         for (let i = unclaimed.length - 1; i >= 0; i--)
             if (unclaimed[i].c < tu.minConfidence)
                 unclaimed.splice(i, 1);
-        for (const c of this.candidates) {
+        //    Match all balls at once, closest pairs first, so one ball can't take another's detection.
+        const pairs = [];
+        this.candidates.forEach((c, ci) => {
             const last = c.samples[c.samples.length - 1];
-            let bestI = -1;
             const fitted = fitVelocity(c.samples)?.speed ?? 0;
-            let bestD = tu.candidateGate + Math.max(tu.gateFrames * fitted, tu.maxBallSpeed) * dtFrame;
-            unclaimed.forEach(({ p }, i) => {
+            const gate = tu.candidateGate + Math.max(tu.gateFrames * fitted, tu.maxBallSpeed) * dtFrame;
+            unclaimed.forEach(({ p }, di) => {
                 const d = dist(p, last.p);
-                if (d < bestD) {
-                    bestD = d;
-                    bestI = i;
-                }
+                if (d < gate)
+                    pairs.push({ ci, di, d });
             });
-            if (bestI >= 0) {
-                const { p } = unclaimed.splice(bestI, 1)[0];
-                c.samples.push({ t: frame.t, p });
-                if (c.samples.length > 30)
-                    c.samples.shift();
-                c.lastT = frame.t;
-            }
+        });
+        pairs.sort((a, b) => a.d - b.d);
+        const usedC = new Set();
+        const usedD = new Set();
+        for (const { ci, di } of pairs) {
+            if (usedC.has(ci) || usedD.has(di))
+                continue;
+            usedC.add(ci);
+            usedD.add(di);
+            const c = this.candidates[ci];
+            c.samples.push({ t: frame.t, p: unclaimed[di].p });
+            if (c.samples.length > 30)
+                c.samples.shift();
+            c.lastT = frame.t;
         }
+        for (let i = unclaimed.length - 1; i >= 0; i--)
+            if (usedD.has(i))
+                unclaimed.splice(i, 1);
         for (const { p } of unclaimed) {
             this.candidates.push({ samples: [{ t: frame.t, p }], lastT: frame.t, restPos: p, restSince: frame.t, lastSlowT: frame.t });
         }
@@ -184,9 +195,28 @@ export class PuttSession {
         this.strokes++;
         events.push({ type: "putt_started", id, t, start: c.restPos, speed });
     }
-    advanceActive(t, events) {
+    advanceActive(t, events, frameBalls = []) {
         const a = this.active;
         const tu = this.tuning;
+        // Wrong ball? The tee ball is still sitting where the putt supposedly started.
+        if (t - a.startT <= tu.confirmS) {
+            const here = a.samples[a.samples.length - 1].p;
+            const stillThere = frameBalls.some((b) => b.confidence >= tu.minConfidence && dist(b.p, a.start) < tu.startDisplacement * 2 && dist(b.p, here) > 3);
+            if (stillThere) {
+                this.active = null;
+                this.phase = "waiting";
+                this.strokes = Math.max(0, this.strokes - 1);
+                events.push({ type: "putt_cancelled", id: a.id, t, reason: "wrong_ball" });
+                return;
+            }
+        }
+        else if (tu.minLaunchSpeed > 0 && a.maxSpeed < tu.minLaunchSpeed) {
+            this.active = null;
+            this.phase = "waiting";
+            this.strokes = Math.max(0, this.strokes - 1);
+            events.push({ type: "putt_cancelled", id: a.id, t, reason: "pushed" });
+            return;
+        }
         const k = fitVelocity(a.samples);
         const last = a.samples[a.samples.length - 1];
         if (k) {

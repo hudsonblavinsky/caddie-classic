@@ -185,3 +185,42 @@ test("a small nudge toward the hole is not a putt", () => {
     assert.equal(run(new PuttSession(hole, strict), p.frames).results.length, 0, `${inches} in nudge`);
   }
 });
+
+test("moving another ball nearby while the tee ball blinks out is not a putt", () => {
+  const teeHole = straightHole();
+  const frames: FrameInput[] = [];
+  let t = 1;
+  const teeBall = { x: 24, y: 84 };
+  // Ball B sits just outside the tee zone (x0..x1 = 14..34), 12 in from the tee ball, and is slid toward the hole by hand.
+  const b0 = { x: 36, y: 84 };
+  for (let i = 0; i < 15; i++) frames.push({ t: (t += 0.1), balls: [{ p: teeBall, confidence: 0.9 }, { p: b0, confidence: 0.9 }] });
+  for (let i = 1; i <= 12; i++) {
+    const b = { x: 36 + i * 1.5, y: 84 - i * 2.5 };
+    // The tee ball's detection drops out for two frames (hand in the way).
+    const balls = i === 2 || i === 3 ? [{ p: b, confidence: 0.9 }] : [{ p: teeBall, confidence: 0.9 }, { p: b, confidence: 0.9 }];
+    frames.push({ t: (t += 0.1), balls });
+  }
+  for (let i = 0; i < 15; i++) frames.push({ t: (t += 0.1), balls: [{ p: teeBall, confidence: 0.9 }, { p: { x: 76, y: 44 }, confidence: 0.9 }] });
+  const { results } = run(new PuttSession(teeHole, { minRestS: 0.3, minTravel: 6 }), frames);
+  assert.equal(results.length, 0);
+});
+
+test("the real putt still counts right after another ball was moved", () => {
+  const p = synthPutt({ hole, v0: { x: 0, y: -speedForDistance(D - 20) }, fps: 10, jitter: 0.02, preS: 1, extraBalls: [{ x: 45, y: 70 }] });
+  const { results } = run(new PuttSession(hole, { minRestS: 0.3, minTravel: 6 }), p.frames);
+  assert.equal(results.length, 1);
+  assert.equal(results[0]!.outcome, "missed");
+});
+
+test("a ball pushed slowly out of the tee by hand is not a putt; a real putt is", () => {
+  const rules = { minRestS: 0.3, minTravel: 6, minLaunchSpeed: 18 };
+  const frames: FrameInput[] = [];
+  let t = 1;
+  for (let i = 0; i < 12; i++) frames.push({ t: (t += 0.1), balls: [{ p: TEE, confidence: 0.9 }] });
+  // Pushed at a steady 10 in/s for 2 s toward the hole.
+  for (let i = 1; i <= 20; i++) frames.push({ t: (t += 0.1), balls: [{ p: { x: TEE.x, y: TEE.y - i }, confidence: 0.9 }] });
+  for (let i = 0; i < 12; i++) frames.push({ t: (t += 0.1), balls: [{ p: { x: TEE.x, y: TEE.y - 20 }, confidence: 0.9 }] });
+  assert.equal(run(new PuttSession(hole, rules), frames).results.length, 0);
+  const real = synthPutt({ hole, v0: { x: 0, y: -speedForDistance(D - 30) }, fps: 10, jitter: 0.02, preS: 1 });
+  assert.equal(run(new PuttSession(hole, rules), real.frames).results.length, 1);
+});
