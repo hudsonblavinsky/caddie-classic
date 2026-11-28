@@ -96,6 +96,10 @@
             </div>
             <div id="turn-badge" class="turn-badge" hidden></div>
             <div id="popup" class="popup" hidden></div>
+            <div id="replay-layer" class="replay-layer" hidden>
+              <canvas id="replay-canvas"></canvas>
+              <button id="replay-close" type="button">Close replay</button>
+            </div>
           </div>
           <canvas id="timeline" class="timeline" title="Click to jump. Green = ball found, brown = no ball, red = error"></canvas>
           <div class="controls">
@@ -114,9 +118,17 @@
           <h2>Scorecard</h2>
           <div id="scorecard"></div>
           <button id="start-turn" class="primary big-button" type="button" hidden>Start turn <kbd>Enter</kbd></button>
+          <label id="turn-mode-row" hidden>Start the next turn when
+            <select id="turn-mode">
+              <option value="enter">I press Enter</option>
+              <option value="thumbs">The player gives a thumbs up 👍</option>
+              <option value="ball">A new ball is set down</option>
+            </select>
+          </label>
           <div class="buttons">
             <button id="redo" type="button" title="Doesn't count the last putt, so the same player goes again">Redo last putt</button>
             <button id="count-holed" type="button">Count last as holed</button>
+            <button id="replay" type="button" disabled>Replay last putt</button>
             <button id="new-round" class="primary" type="button">New round</button>
           </div>
           <div class="names">
@@ -131,8 +143,9 @@
           <p id="setup-status" class="hint">Not set up yet. Until you pick the hole, the page only finds balls.</p>
           <label>Target
             <select id="hole-type">
-              <option value="cup">Cup (fast balls can lip out)</option>
-              <option value="ramp">Putt-return ramp (catches fast balls)</option>
+              <option value="target">Something to hit, like a can (touching it counts)</option>
+              <option value="cup">A hole or cup (the ball has to drop)</option>
+              <option value="ramp">A putt-return ramp (catches fast balls)</option>
             </select>
           </label>
           <div class="buttons">
@@ -140,7 +153,18 @@
             <button id="setup-draw" type="button">Draw it myself</button>
             <button id="setup-clear" type="button">Clear</button>
           </div>
-          <p class="hint">Click the hole once and a Roboflow model outlines it. Distances are measured using the golf ball as a ruler (it's 1.68 in wide), so there's nothing to measure.</p>
+          <p class="hint">Click the target once and a Roboflow model outlines it (for a can, its base). Distances are measured using the golf ball as a ruler (it's 1.68 in wide), so there's nothing to measure.</p>
+        </div>
+        <div class="card">
+          <h2>Stroke analysis</h2>
+          <label class="check"><input id="stroke-on" type="checkbox" checked /> Check each stroke with body keypoints</label>
+          <div id="stroke" class="stroke"><p class="hint">After a putt, tips about head movement and tempo show here. The camera needs to see the player's upper body.</p></div>
+        </div>
+
+        <div class="card">
+          <h2>Auto-learning</h2>
+          <label class="check"><input id="learn-on" type="checkbox" checked /> Send frames where the model lost the ball to Roboflow</label>
+          <p class="hint"><span id="learn-count">0</span> sent this session. Review them in Roboflow → Vision Events → "Caddie Classic - hard frames", and add them to the dataset to retrain the ball model.</p>
         </div>
       </aside>
     </main>

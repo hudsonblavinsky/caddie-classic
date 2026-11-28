@@ -22,9 +22,15 @@ export interface SessionTuning {
   minStartSamples: number;
   stopSpeed: number; // in/s
   stopHoldS: number;
+  /** How long the active ball may go unseen before the putt is wrapped up (s). */
   missToleranceS: number;
-  vanishFrames: number;
+  /** Unseen this long while rolling into the hole → holed straight away (s). */
+  vanishS: number;
   vanishRadiusFactor: number;
+  /** A ball last seen slower than this (in/s) that never reappears is scored where it stopped. */
+  lostSlowSpeed: number;
+  /** Detections below this confidence can't start a putt, but can keep following one. */
+  minConfidence: number;
   gateBase: number; // inches
   gateFrames: number;
   reversalWindowS: number;
@@ -42,9 +48,11 @@ export const DEFAULT_TUNING: SessionTuning = {
   minStartSamples: 4,
   stopSpeed: 3,
   stopHoldS: 0.3,
-  missToleranceS: 0.3,
-  vanishFrames: 3,
+  missToleranceS: 0.9,
+  vanishS: 0.35,
   vanishRadiusFactor: 2.2,
+  lostSlowSpeed: 15,
+  minConfidence: 0,
   gateBase: 8,
   gateFrames: 3,
   reversalWindowS: 0.3,
@@ -187,7 +195,7 @@ export class PuttSession {
     // after a pause, a ball far away is a different ball, not a fast-moving one.
     const dtFrame = this.lastT > 0 ? Math.min(0.2, Math.max(1 / 240, frame.t - this.lastT)) : 1 / 30;
     this.lastT = frame.t;
-    const unclaimed = frame.balls.map((b) => b.p);
+    const unclaimed = frame.balls.map((b) => ({ p: b.p, c: b.confidence }));
 
     // 1. Follow the active ball first so it can't be stolen by a nearby ball.
     if (this.active) {
@@ -195,11 +203,16 @@ export class PuttSession {
       const k = fitVelocity(a.samples);
       const last = a.samples[a.samples.length - 1]!;
       const dtSince = frame.t - last.t;
-      const predicted = k ? { x: k.p.x + k.v.x * dtSince, y: k.p.y + k.v.y * dtSince } : last.p;
-      const gate = tu.gateBase + tu.gateFrames * (k?.speed ?? 0) * dtFrame;
+      // Predict where it is now, letting it slow down (it may have stopped while unseen).
+      const speed = k?.speed ?? 0;
+      const decel = Math.max(1, this.hole.decel);
+      const travel = speed > 0 ? Math.min(speed * dtSince - 0.5 * decel * dtSince * dtSince, (speed * speed) / (2 * decel)) : 0;
+      const predicted = k && speed > 0 ? { x: k.p.x + (k.v.x / speed) * Math.max(0, travel), y: k.p.y + (k.v.y / speed) * Math.max(0, travel) } : last.p;
+      // The longer it's been unseen, the less sure we are where it is.
+      const gate = tu.gateBase + tu.gateFrames * speed * dtFrame + 0.5 * speed * Math.min(1, Math.max(0, dtSince - dtFrame));
       let bestI = -1;
       let bestD = gate;
-      unclaimed.forEach((p, i) => {
+      unclaimed.forEach(({ p }, i) => {
         const d = dist(p, predicted);
         if (d < bestD) {
           bestD = d;
@@ -207,7 +220,7 @@ export class PuttSession {
         }
       });
       if (bestI >= 0) {
-        const p = unclaimed.splice(bestI, 1)[0]!;
+        const { p } = unclaimed.splice(bestI, 1)[0]!;
         a.samples.push({ t: frame.t, p });
         a.lastSeenT = frame.t;
         a.missFrames = 0;
@@ -218,13 +231,15 @@ export class PuttSession {
       this.advanceActive(frame.t, events);
     }
 
-    // 2. Associate remaining detections with candidate (non-active) balls.
+    // 2. Associate remaining detections with candidate (non-active) balls. Only confident
+    //    detections can become candidates (and so start a putt).
+    for (let i = unclaimed.length - 1; i >= 0; i--) if (unclaimed[i]!.c < tu.minConfidence) unclaimed.splice(i, 1);
     for (const c of this.candidates) {
       const last = c.samples[c.samples.length - 1]!;
       let bestI = -1;
       const fitted = fitVelocity(c.samples)?.speed ?? 0;
       let bestD = tu.candidateGate + Math.max(tu.gateFrames * fitted, tu.maxBallSpeed) * dtFrame;
-      unclaimed.forEach((p, i) => {
+      unclaimed.forEach(({ p }, i) => {
         const d = dist(p, last.p);
         if (d < bestD) {
           bestD = d;
@@ -232,13 +247,13 @@ export class PuttSession {
         }
       });
       if (bestI >= 0) {
-        const p = unclaimed.splice(bestI, 1)[0]!;
+        const { p } = unclaimed.splice(bestI, 1)[0]!;
         c.samples.push({ t: frame.t, p });
         if (c.samples.length > 30) c.samples.shift();
         c.lastT = frame.t;
       }
     }
-    for (const p of unclaimed) {
+    for (const { p } of unclaimed) {
       this.candidates.push({ samples: [{ t: frame.t, p }], lastT: frame.t, restPos: p });
     }
     this.candidates = this.candidates.filter((c) => frame.t - c.lastT <= tu.candidateTtlS);
@@ -307,16 +322,31 @@ export class PuttSession {
       return;
     }
 
-    // Vanished near the hole while heading toward it → holed (ramp/cup swallowed it).
-    if (a.missFrames >= tu.vanishFrames && k) {
+    const unseen = t - a.lastSeenT;
+    if (unseen > 0 && k) {
+      // Vanished near the hole while still rolling into it → holed (the cup/ramp swallowed it).
       const toHole = sub(this.hole.center, last.p);
       const near = dist(last.p, this.hole.center) <= this.hole.radius * tu.vanishRadiusFactor;
-      if (near && dot(k.v, toHole) > 0) {
+      const rollingIn = near && k.speed > tu.stopSpeed && dot(k.v, toHole) > 0;
+      if (rollingIn && unseen >= tu.vanishS) {
         this.finish("holed", t, this.hole.center, events);
         return;
       }
-    }
-    if (t - a.lastSeenT > tu.missToleranceS) {
+      if (unseen > tu.missToleranceS) {
+        if (k.speed < tu.lostSlowSpeed) {
+          // It was nearly stopped when the model lost it: score it where it would have come to rest.
+          const decel = Math.max(1, this.hole.decel);
+          const roll = (k.speed * k.speed) / (2 * decel);
+          const dir = k.speed > 0 ? { x: k.v.x / k.speed, y: k.v.y / k.speed } : { x: 0, y: 0 };
+          const rest = { x: k.p.x + dir.x * roll, y: k.p.y + dir.y * roll };
+          const holed = dist(rest, this.hole.center) <= this.hole.radius;
+          this.finish(holed ? "holed" : "missed", t, holed ? this.hole.center : rest, events);
+        } else {
+          this.finish("lost", t, last.p, events);
+        }
+        return;
+      }
+    } else if (unseen > tu.missToleranceS) {
       this.finish("lost", t, last.p, events);
       return;
     }

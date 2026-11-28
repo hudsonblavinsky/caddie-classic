@@ -3,7 +3,14 @@
 import { fetchModels, findHoles, getPasscode, setPasscode } from "./api.js";
 import { computeRound, PUTTS_PER_PLAYER } from "./game/round.js";
 import { GameRunner } from "./game/runner.js";
-import { buildGameSetup, medianBallWidth, normBox, pickHole } from "./game/setup.js";
+import { buildGameSetup, footprintOf, medianBallWidth, normBox, pickHole } from "./game/setup.js";
+import { GestureWatcher } from "./features/gesture.js";
+import { HardFrameLogger } from "./features/hardframes.js";
+import { grabVideo } from "./features/post.js";
+import { playFrameReplay, playVideoReplay } from "./features/replay.js";
+import { runStrokeAnalysis } from "./features/strokeRunner.js";
+import { FrameSampler } from "./sampler.js";
+import { FrameBuffer } from "./ui/framebuffer.js";
 import { drawOverlay, drawTimeline } from "./overlay.js";
 import { LiveStream, listStreamJobs } from "./sources/live.js";
 import { plannedTimes, processVideo, CONCURRENCY } from "./sources/upload.js";
@@ -19,7 +26,8 @@ const el = Object.fromEntries(
     "cam-status", "cam-stats", "pass-row", "pass", "upload-card", "live-card", "drop", "file", "upload-setup", "file-name",
     "model", "fps", "start", "cancel", "estimate", "progress", "progress-bar", "progress-text", "job", "find-jobs",
     "connect", "disconnect", "live-status", "error", "stage-wrap", "stage", "video", "overlay", "setup-banner",
-    "setup-step", "setup-manual", "setup-cancel", "setup-draw", "turn-badge", "start-turn", "popup", "timeline", "conf", "conf-value", "download", "stats",
+    "setup-step", "setup-manual", "setup-cancel", "setup-draw", "turn-badge", "start-turn", "turn-mode", "turn-mode-row",
+    "replay", "replay-layer", "replay-canvas", "replay-close", "stroke-on", "stroke", "learn-on", "learn-count", "popup", "timeline", "conf", "conf-value", "download", "stats",
     "scorecard", "redo", "count-holed", "new-round", "p1", "p2", "setup-status", "hole-type",
     "setup-start", "setup-clear",
   ].map((id) => [id.replace(/-(\w)/g, (_, c) => c.toUpperCase()), $(id)]),
@@ -53,7 +61,10 @@ const state = {
   setupClick: null,
   setupBox: null,
   dragFrom: null,
-  turn: { armed: false, armedAt: 0, accepted: new Set(), seen: 0, lastSourceT: 0 },
+  turn: { armed: false, armedAt: 0, accepted: new Set(), seen: 0, lastSourceT: 0, lastResultWall: 0, knownBalls: [], newBallSince: null },
+  strokes: {}, // puttId → analysis | "pending"
+  lastPutt: null, // last counted putt result, for replay
+  replay: null,
   overrides: {},
   roundFrom: 0,
   poppedIds: new Set(),
@@ -62,6 +73,37 @@ const state = {
 };
 
 const perPlayer = PUTTS_PER_PLAYER;
+const frameBuffer = new FrameBuffer({ seconds: 12, fps: 8, width: 640 });
+const gesture = new GestureWatcher({
+  video: el.video,
+  passcode: () => passcode(),
+  onThumbsUp: () => {
+    if (!state.turn.armed) {
+      armTurn();
+      showMessage(el.popup, "👍 Got it, putt away!");
+    }
+  },
+});
+const hardFrames = new HardFrameLogger({
+  passcode: () => passcode(),
+  onSent: (n) => {
+    el.learnCount.textContent = String(n);
+  },
+});
+
+/** "Now" on the same clock as the detections (capture time), for each source. */
+function sourceNow() {
+  if (state.mode === "upload") return el.video.currentTime;
+  if (state.mode === "webcam") return performance.now() / 1000;
+  return state.turn.lastSourceT + (performance.now() - state.turn.lastResultWall) / 1000;
+}
+
+function logHardFrame(reason, puttId) {
+  if (!el.learnOn.checked || !el.video.videoWidth) return;
+  const { image } = grabVideo(el.video, 1280, 0.85);
+  const model = state.mode === "webcam" ? el.camModel.value : el.model.value;
+  hardFrames.log(`${reason}:${state.mode}:${puttId}`, { image, reason, model, mode: state.mode, puttId });
+}
 const passcode = () => el.pass.value.trim();
 const players = () => [el.p1.value.trim() || "Player 1", el.p2.value.trim() || "Player 2"];
 
@@ -94,6 +136,7 @@ async function init() {
   el.pass.value = getPasscode();
   const prefs = store.get("caddie-prefs") || {};
   if (prefs.holeType) el.holeType.value = prefs.holeType;
+  if (prefs.turnMode) el.turnMode.value = prefs.turnMode;
   if (prefs.p1) el.p1.value = prefs.p1;
   if (prefs.p2) el.p2.value = prefs.p2;
   try {
@@ -112,7 +155,7 @@ async function init() {
 }
 
 function savePrefs() {
-  store.set("caddie-prefs", { holeType: el.holeType.value, p1: el.p1.value, p2: el.p2.value });
+  store.set("caddie-prefs", { holeType: el.holeType.value, turnMode: el.turnMode.value, p1: el.p1.value, p2: el.p2.value });
   setPasscode(passcode());
 }
 
@@ -221,7 +264,11 @@ function setSetupPhase(phase, text) {
   state.setupPhase = phase;
   el.setupStep.textContent =
     text ??
-    (phase === "click" ? "Click the hole" : phase === "finding" ? "Looking for the hole…" : "Drag a box around the hole");
+    (phase === "click"
+      ? el.holeType.value === "target" ? "Click the target (e.g. the can)" : "Click the hole"
+      : phase === "finding"
+        ? "Looking for it…"
+        : el.holeType.value === "target" ? "Drag a box around the base of the target" : "Drag a box around the hole");
   el.setupManual.hidden = phase !== "click";
 }
 
@@ -248,7 +295,8 @@ async function onSetupClick(e) {
       width: q.width / scale,
       height: q.height / scale,
     }));
-    const box = pickHole(preds, p, w, h);
+    const found = pickHole(preds, p, w, h);
+    const box = found && el.holeType.value === "target" ? footprintOf(found) : found;
     if (box) {
       finishSetup(box);
       showMessage(el.popup, "Found the hole ✓");
@@ -319,7 +367,10 @@ function resetRound() {
 function currentRound() {
   const all = state.game ? state.game.runner.results.slice(Math.min(state.roundFrom, state.game.runner.results.length)) : [];
   const results = manualTurns() ? all.filter((r) => state.turn.accepted.has(r.id)) : all;
-  return { round: computeRound(results, state.overrides, { players: players(), puttsPerPlayer: perPlayer }), results };
+  return {
+    round: computeRound(results, state.overrides, { players: players(), puttsPerPlayer: perPlayer, touchCounts: el.holeType.value === "target" }),
+    results,
+  };
 }
 
 /** Decide which newly finished putts count: in live modes only the first one after Enter. */
@@ -330,8 +381,12 @@ function acceptNewResults() {
   for (const r of res.slice(state.turn.seen)) {
     if (manualTurns() && state.turn.armed && r.startT >= state.turn.armedAt - 0.3) {
       state.turn.accepted.add(r.id);
-      if (r.outcome !== "lost") state.turn.armed = false;
+      if (r.outcome !== "lost") {
+        state.turn.armed = false;
+        rememberBallsOnMat();
+      }
     }
+    if (r.outcome === "lost") logHardFrame("putt_lost", r.id);
   }
   state.turn.seen = res.length;
 }
@@ -347,12 +402,77 @@ function armTurn() {
     return;
   }
   state.turn.armed = true;
-  state.turn.armedAt = state.turn.lastSourceT;
+  state.turn.armedAt = state.mode === "webcam" ? performance.now() / 1000 : state.turn.lastSourceT;
+  state.turn.newBallSince = null;
+}
+
+/** Balls lying on the mat when a turn ends; a ball set down somewhere new starts the next turn. */
+function rememberBallsOnMat() {
+  const snap = state.game?.runner.snapshot;
+  state.turn.knownBalls = (snap?.balls ?? []).filter((b) => b.role !== "active").map((b) => b.p);
+  state.turn.newBallSince = null;
+}
+
+/** "New ball placed" mode: arm once a ball has rested somewhere new for a second. */
+function checkNewBall() {
+  const snap = state.game?.runner.snapshot;
+  if (!snap || snap.active) return;
+  const fresh = snap.balls.some(
+    (b) => b.role === "ready" && state.turn.knownBalls.every((k) => Math.hypot(k.x - b.p.x, k.y - b.p.y) > 3),
+  );
+  const now = performance.now();
+  if (!fresh) {
+    state.turn.newBallSince = null;
+    return;
+  }
+  state.turn.newBallSince ??= now;
+  if (now - state.turn.newBallSince > 1000) {
+    armTurn();
+    showMessage(el.popup, "New ball spotted, putt away!");
+  }
+}
+
+function renderStroke(puttId, who) {
+  const a = state.strokes[puttId];
+  if (!a) return;
+  if (a === "pending") {
+    el.stroke.innerHTML = `<p class="hint">Checking ${who}'s stroke…</p>`;
+    return;
+  }
+  const facts = [
+    a.tempo !== null ? `Tempo ${a.tempo.toFixed(1)} : 1 (back ${a.backswingS.toFixed(2)} s, through ${a.forwardS.toFixed(2)} s)` : null,
+    a.headMoveIn !== null ? `Head moved ${a.headMoveIn.toFixed(1)} in` : null,
+  ].filter(Boolean);
+  el.stroke.innerHTML = `<strong>${who}</strong><ul>${a.tips.map((t) => `<li>${t}</li>`).join("")}</ul>
+    <p class="meta">${facts.join(" · ")}${facts.length ? " · " : ""}${a.framesUsed} frames checked</p>`;
+}
+
+async function analyzeStrokeFor(result, who) {
+  if (!el.strokeOn.checked || state.strokes[result.id]) return;
+  state.strokes[result.id] = "pending";
+  renderStroke(result.id, who);
+  try {
+    let frames;
+    if (state.mode === "upload") {
+      const sampler = new FrameSampler(state.url, { maxWidth: 960, quality: 0.8 });
+      await sampler.open();
+      frames = [];
+      for (let t = Math.max(0, result.startT - 2.2); t <= result.startT + 0.25; t += 0.22) frames.push({ t, image: await sampler.frameAt(t) });
+      sampler.close();
+    } else {
+      frames = frameBuffer.between(result.startT - 2.4, result.startT + 0.3);
+    }
+    state.strokes[result.id] = await runStrokeAnalysis(frames, result.startT, passcode());
+  } catch (e) {
+    state.strokes[result.id] = { tips: [`Stroke check failed: ${e.message}`], tempo: null, headMoveIn: null, framesUsed: 0 };
+  }
+  renderStroke(result.id, who);
 }
 
 function updateTurnBadge() {
   const badge = el.turnBadge;
   el.startTurn.hidden = !manualTurns() || !state.game;
+  el.turnModeRow.hidden = !manualTurns() || !state.game;
   if (!manualTurns() || !state.game || el.stageWrap.hidden) {
     badge.hidden = true;
     return;
@@ -368,7 +488,9 @@ function updateTurnBadge() {
   } else if (state.turn.armed) {
     text = `${name}: putt now!`;
     cls = "armed";
-  } else text = `Press Enter when ${name} is ready`;
+  } else if (el.turnMode.value === "thumbs") text = `${name}: thumbs up 👍 when ready (or Enter)`;
+  else if (el.turnMode.value === "ball") text = `${name}: set your ball down (or press Enter)`;
+  else text = `Press Enter when ${name} is ready`;
   badge.textContent = text;
   badge.className = `turn-badge ${cls}`;
   badge.hidden = false;
@@ -391,7 +513,12 @@ function updateRound(force = false) {
     state.poppedIds.add(l.id);
     const fresh = state.mode !== "upload" || (!el.video.paused && Math.abs(el.video.currentTime - l.result.endT) < 1.5);
     if (!fresh) continue;
-    if (l.status === "counted") showPuttPopup(el.popup, l.entry, round.players[l.entry.playerIdx], perPlayer);
+    if (l.status === "counted") {
+      showPuttPopup(el.popup, l.entry, round.players[l.entry.playerIdx], perPlayer);
+      state.lastPutt = l.result;
+      el.replay.disabled = false;
+      analyzeStrokeFor(l.result, round.players[l.entry.playerIdx]);
+    }
     else if (l.status === "lost") showMessage(el.popup, "Lost sight of the ball. That one doesn't count; putt again.");
   }
   if (round.done && state.winnerShownFor !== sig) {
@@ -591,6 +718,7 @@ async function connectLive() {
       const dets = k === 1 ? r.dets : r.dets.map((d) => ({ x: d.x * k, y: d.y * k, width: d.width * k, height: d.height * k, confidence: d.confidence }));
       state.liveDets = dets;
       state.turn.lastSourceT = r.t;
+      state.turn.lastResultWall = performance.now();
       if (state.game && !state.settingUp) {
         state.game.runner.push(r.t, dets);
         updateRound();
@@ -652,6 +780,7 @@ async function startWebcam() {
     onDetections: ({ t, dets }) => {
       state.liveDets = dets;
       state.turn.lastSourceT = t;
+      state.turn.lastResultWall = performance.now();
       if (state.game && !state.settingUp) {
         state.game.runner.push(t, dets);
         updateRound();
@@ -674,6 +803,7 @@ async function startWebcam() {
 }
 
 function stopWebcam() {
+  frameBuffer.clear();
   state.webcam?.stop();
   state.webcam = null;
   state.liveDets = [];
@@ -681,6 +811,41 @@ function stopWebcam() {
   el.camStop.hidden = true;
   el.camStats.textContent = "";
   setCamStatus("Camera off");
+}
+
+// ---------- per-frame extras for live modes ----------
+function liveExtras() {
+  const live = state.mode !== "upload" && (state.webcam || state.live) && el.video.videoWidth;
+  if (live) frameBuffer.maybeCapture(el.video, sourceNow());
+  const waiting = live && state.game && !state.turn.armed && !state.settingUp && !currentRound().round.done;
+  gesture.setActive(Boolean(waiting && el.turnMode.value === "thumbs"));
+  if (waiting && el.turnMode.value === "ball") checkNewBall();
+  // Hard frame: the putted ball has been out of sight for a moment mid-roll.
+  const a = state.game?.runner.snapshot?.active;
+  if (a && state.mode !== "upload") {
+    const lastSeen = a.trail[a.trail.length - 1]?.t ?? 0;
+    if (state.turn.lastSourceT - lastSeen > 0.3) logHardFrame("ball_lost", `t${Math.round((a.trail[0]?.t ?? 0) * 10)}`);
+  }
+}
+
+async function replayLast() {
+  const r = state.lastPutt;
+  if (!r || !state.game) return;
+  if (state.mode === "upload") {
+    await playVideoReplay(el.video, r.startT - 1, r.endT + 0.6, 0.5);
+    return;
+  }
+  const frames = frameBuffer.between(r.startT - 1, r.endT + 0.8);
+  if (frames.length < 3) {
+    showMessage(el.popup, "That putt is too old to replay (the last ~12 seconds are kept).");
+    return;
+  }
+  el.replayLayer.hidden = false;
+  state.replay?.stop();
+  state.replay = playFrameReplay(el.replayCanvas, frames, state.game.setup, r);
+  await state.replay.done;
+  el.replayLayer.hidden = true;
+  state.replay = null;
 }
 
 // ---------- render loop ----------
@@ -707,6 +872,7 @@ function frame() {
     drawRawDets(ctx, video, state.liveDets, state.minConfidence);
   }
   updateTurnBadge();
+  liveExtras();
   if (state.mode === "upload" && state.meta) drawTimeline(el.timeline, state.samples, state.meta.duration, video.currentTime, state.minConfidence);
 }
 
@@ -772,6 +938,15 @@ el.setupDraw.addEventListener("click", () => startSetup(true));
 el.setupManual.addEventListener("click", () => setSetupPhase("drag"));
 el.setupCancel.addEventListener("click", endSetup);
 el.startTurn.addEventListener("click", armTurn);
+el.turnMode.addEventListener("change", savePrefs);
+el.replay.addEventListener("click", replayLast);
+el.replayClose.addEventListener("click", () => {
+  state.replay?.stop();
+  el.replayLayer.hidden = true;
+});
+el.learnOn.addEventListener("change", () => {
+  hardFrames.enabled = el.learnOn.checked;
+});
 el.holeType.addEventListener("change", () => {
   savePrefs();
   if (state.setupClicks) {

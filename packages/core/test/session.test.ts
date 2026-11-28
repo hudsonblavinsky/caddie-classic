@@ -119,3 +119,40 @@ test("after a pause, a new ball elsewhere is not mistaken for the retired one mo
   assert.equal(results.length, 2);
   assert.equal(results[1]!.outcome, "holed");
 });
+
+function dropFrames(frames: FrameInput[], from: number, to: number): FrameInput[] {
+  return frames.map((f) => (f.t >= from && f.t < to ? { t: f.t, balls: [] } : f));
+}
+
+test("ball unseen for half a second mid-roll is picked up again and scored", () => {
+  const p = synthPutt({ hole, v0: { x: 0, y: -speedForDistance(D - 20) }, fps: 10, jitter: 0.03 });
+  const startT = p.frames.find((f) => f.balls[0] && f.balls[0].p.y < TEE.y - 3)!.t;
+  const { results } = run(new PuttSession(hole), dropFrames(p.frames, startT + 0.6, startT + 1.1));
+  assert.equal(results.length, 1);
+  assert.equal(results[0]!.outcome, "missed");
+  assert.ok(Math.abs(results[0]!.finalDistance - (20 - hole.radius)) < 2.5, `distance ${results[0]!.finalDistance}`);
+});
+
+test("ball that stops near the target and then disappears is scored where it stopped, not 'lost'", () => {
+  const p = synthPutt({ hole, v0: { x: 0, y: -speedForDistance(D - 8) }, fps: 10, jitter: 0.03, postS: 2 });
+  // The detector loses it as it comes to rest beside the target.
+  const restAt = p.frames.findIndex((f, i) => i > 10 && f.balls[0] && Math.abs(f.balls[0].p.y - p.rest.y) < 0.5);
+  const cut = p.frames[restAt - 2]!.t;
+  const frames = p.frames.map((f) => (f.t >= cut ? { t: f.t, balls: [] } : f));
+  const { results } = run(new PuttSession(hole), frames);
+  assert.equal(results.length, 1);
+  assert.equal(results[0]!.outcome, "missed");
+  assert.ok(Math.abs(results[0]!.finalDistance - (8 - hole.radius)) < 2.5, `distance ${results[0]!.finalDistance}`);
+});
+
+test("low-confidence detections can't start a putt but keep one going", () => {
+  const p = synthPutt({ hole, v0: { x: 0, y: -speedForDistance(D - 20) }, fps: 10, jitter: 0.03 });
+  const lowAll = p.frames.map((f) => ({ t: f.t, balls: f.balls.map((b) => ({ ...b, confidence: 0.3 })) }));
+  assert.equal(run(new PuttSession(hole, { minConfidence: 0.5 }), lowAll).results.length, 0);
+  // Confident while at rest and starting; then confidence dips while rolling.
+  const startT = p.frames.find((f) => f.balls[0] && f.balls[0].p.y < TEE.y - 3)!.t;
+  const dip = p.frames.map((f) => (f.t > startT + 0.5 ? { t: f.t, balls: f.balls.map((b) => ({ ...b, confidence: 0.3 })) } : f));
+  const { results } = run(new PuttSession(hole, { minConfidence: 0.5 }), dip);
+  assert.equal(results.length, 1);
+  assert.equal(results[0]!.outcome, "missed");
+});

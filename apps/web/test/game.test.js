@@ -125,3 +125,49 @@ test("formats feet and speed", () => {
   assert.equal(feetInches(24), "2 ft");
   assert.equal(feetPerSecond(60), "5.0 ft/s");
 });
+
+test("in hit-the-target mode, touching the target counts as made even if it bounces away", () => {
+  const bounced = { id: 1, outcome: "missed", finalDistance: 30, startSpeed: 50, maxSpeed: 50, closestApproach: 0.4, endT: 1 };
+  const near = { id: 2, outcome: "missed", finalDistance: 3, startSpeed: 50, maxSpeed: 50, closestApproach: 2.5, endT: 2 };
+  const off = computeRound([bounced, near]);
+  assert.equal(off.cards[0].putts[0].holed, false);
+  const on = computeRound([bounced, near], {}, { touchCounts: true });
+  assert.equal(on.cards[0].putts[0].holed, true);
+  assert.equal(on.cards[0].total, 0);
+  assert.equal(on.cards[1].putts[0].holed, false);
+  assert.equal(on.cards[1].total, 3);
+});
+
+test("an upright can becomes a footprint at its base", async () => {
+  const { footprintOf } = await import("../lab/game/setup.js");
+  const fp = footprintOf({ x0: 100, y0: 100, x1: 160, y1: 220 });
+  assert.equal(fp.y1 > 219 && fp.y1 < 224, true);
+  assert.equal(fp.y0, 220 - 18);
+  const flat = { x0: 0, y0: 0, x1: 100, y1: 30 };
+  assert.deepEqual(footprintOf(flat), flat);
+});
+
+test("stroke analysis: still head, 2:1 tempo, and a moving head", async () => {
+  const { analyzeStroke } = await import("../lab/game/stroke.js");
+  const kp = (t, headX, wristX) => ({
+    t,
+    keypoints: [
+      { name: "nose", x: headX, y: 100, confidence: 0.9 },
+      { name: "left_shoulder", x: 300, y: 200, confidence: 0.9 },
+      { name: "left_hip", x: 300, y: 400, confidence: 0.9 }, // torso 200 px = 20 in → 0.1 in/px
+      { name: "left_wrist", x: wristX, y: 450, confidence: 0.9 },
+      { name: "right_wrist", x: wristX, y: 450, confidence: 0.9 },
+    ],
+  });
+  // Address until 0.4 s, back to the top at 1.0 s (0.6 s), through to impact at 1.3 s (0.3 s) → 2:1
+  const wrist = (t) => (t <= 0.4 ? 500 : t <= 1.0 ? 500 - ((t - 0.4) / 0.6) * 80 : 420 + ((t - 1.0) / 0.3) * 80);
+  const still = [];
+  for (let t = 0; t <= 1.3001; t += 0.1) still.push(kp(t, 200, wrist(t)));
+  const a = analyzeStroke(still, 1.3);
+  assert.ok(a.headMoveIn < 0.5, `head ${a.headMoveIn}`);
+  assert.ok(Math.abs(a.tempo - 2) < 0.6, `tempo ${a.tempo}`);
+  assert.ok(a.tips.some((t) => t.includes("still")));
+  const moving = still.map((p, i) => kp(p.t, 200 + i * 6, wrist(p.t)));
+  assert.ok(analyzeStroke(moving, 1.3).headMoveIn > 3);
+  assert.ok(analyzeStroke([], 1).tips[0].includes("not in view"));
+});

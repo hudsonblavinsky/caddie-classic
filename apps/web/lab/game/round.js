@@ -9,12 +9,14 @@
  */
 
 export const DEFAULT_PLAYERS = ["Player 1", "Player 2"];
+/** In "hit the target" mode, a ball whose path came within this of the target's edge touched it (inches). */
+export const TOUCH_IN = 1.0;
 export const PUTTS_PER_PLAYER = 3;
 
 /**
  * @param {PuttResult[]} results finished putts in order
  * @param {Record<number, Override>} overrides by putt id
- * @param {{players?: string[], puttsPerPlayer?: number}} opts
+ * @param {{players?: string[], puttsPerPlayer?: number, touchCounts?: boolean}} opts
  */
 export function computeRound(results, overrides = {}, opts = {}) {
   const players = opts.players ?? DEFAULT_PLAYERS;
@@ -30,7 +32,8 @@ export function computeRound(results, overrides = {}, opts = {}) {
       log.push({ id: r.id, status: "voided", result: r });
       continue;
     }
-    if (r.outcome === "lost" && ov !== "holed") {
+    const touchedLost = Boolean(opts.touchCounts) && r.closestApproach <= TOUCH_IN;
+    if (r.outcome === "lost" && ov !== "holed" && !touchedLost) {
       log.push({ id: r.id, status: "lost", result: r });
       continue;
     }
@@ -39,7 +42,8 @@ export function computeRound(results, overrides = {}, opts = {}) {
       continue;
     }
     const playerIdx = turn % players.length;
-    const holed = ov === "holed" || r.outcome === "holed";
+    const touched = Boolean(opts.touchCounts) && r.closestApproach <= TOUCH_IN;
+    const holed = ov === "holed" || r.outcome === "holed" || touched;
     const distance = holed ? 0 : r.finalDistance;
     const entry = {
       id: r.id,

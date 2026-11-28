@@ -94,3 +94,15 @@ export function medianBallWidth(dets, minConfidence = 0.5) {
  * floor; 40% of the height below the centre sits close to it for overhead and low side views.
  */
 export const groundPoint = (d) => ({ x: d.x, y: d.y + d.height * 0.4 });
+
+/**
+ * For an upright target (a can), the ball touches its base, not the whole object. Turn a detected
+ * box that is taller than it is wide into a flat footprint ellipse at its bottom edge.
+ */
+export function footprintOf(box) {
+  const b = normBox(box);
+  const w = b.x1 - b.x0;
+  const h = b.y1 - b.y0;
+  if (h < w * 0.6) return b;
+  return { x0: b.x0, x1: b.x1, y0: b.y1 - w * 0.3, y1: b.y1 + w * 0.04 };
+}

@@ -4,6 +4,9 @@
 import { GameEngine, pxToMat } from "../core/index.js";
 import { groundPoint } from "./setup.js";
 
+/** Detections below this are ignored entirely; between this and minConfidence they can only keep a putt going. */
+export const TRACK_FLOOR = 0.25;
+
 export class GameRunner {
   /** @param {{calibration:any, hole:any}} setup */
   constructor(setup, { minConfidence = 0.5 } = {}) {
@@ -13,7 +16,7 @@ export class GameRunner {
   }
 
   reset() {
-    this.engine = new GameEngine(this.setup.hole, { rolls: 0 });
+    this.engine = new GameEngine(this.setup.hole, { rolls: 0, tuning: { minConfidence: this.minConfidence } });
     this.lastT = -Infinity;
     this.snapshot = null;
     this.results = [];
@@ -22,6 +25,7 @@ export class GameRunner {
 
   setMinConfidence(c) {
     this.minConfidence = c;
+    this.engine.session.tuning.minConfidence = c;
   }
 
   /**
@@ -32,7 +36,7 @@ export class GameRunner {
     if (!(t > this.lastT)) return [];
     this.lastT = t;
     const balls = dets
-      .filter((d) => d.confidence >= this.minConfidence)
+      .filter((d) => d.confidence >= Math.min(TRACK_FLOOR, this.minConfidence))
       .map((d) => ({ p: pxToMat(this.setup.calibration, groundPoint(d)), confidence: d.confidence }));
     const out = this.engine.update({ t, balls });
     this.snapshot = out.snapshot;
