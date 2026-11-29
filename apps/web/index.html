@@ -49,9 +49,11 @@
                 <option value="30">30 / second</option>
               </select>
             </label>
-            <button id="start" class="primary" type="button">Run model</button>
+            <button id="play-live" class="primary" type="button">▶ Play live</button>
+            <button id="start" type="button">Check whole video first</button>
             <button id="cancel" type="button" hidden>Stop</button>
           </div>
+          <p class="hint">▶ Play live runs the video like a webcam: 30 frames a second are checked as it plays (about 900 model calls per 30 seconds of video).</p>
           <p class="hint" id="estimate"></p>
           <div id="progress" class="progress" hidden>
             <div class="bar"><div id="progress-bar"></div></div>

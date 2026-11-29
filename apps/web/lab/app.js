@@ -1,6 +1,6 @@
 // RoboGolf: a two-player putting game. A camera (webcam, phone stream or an uploaded video) watches
 // the mat, a Roboflow ball model finds the ball, and the game scores how close each putt finishes.
-import { fetchModels } from "./api.js";
+import { detectFrame, fetchModels } from "./api.js";
 import { computeRound, PUTTS_PER_PLAYER } from "./game/round.js";
 import { GameRunner } from "./game/runner.js";
 import { buildGameSetup, medianBallWidth, normBox } from "./game/setup.js";
@@ -10,7 +10,7 @@ import { grabVideo } from "./features/post.js";
 import { playFrameReplay, playVideoReplay } from "./features/replay.js";
 import { drawOverlay, drawTimeline } from "./overlay.js";
 import { LiveStream, listStreamJobs } from "./sources/live.js";
-import { CONCURRENCY, plannedTimes, processVideo } from "./sources/upload.js";
+import { CONCURRENCY, LIVE_FPS, plannedTimes, processVideo, streamVideo } from "./sources/upload.js";
 import { listCameras, WebcamSource } from "./sources/webcam.js";
 import { buildTracks, nearestSampleIndex, summarize } from "./tracker.js";
 import { FrameBuffer } from "./ui/framebuffer.js";
@@ -22,7 +22,7 @@ const el = Object.fromEntries(
   [
     "tab-upload", "tab-webcam", "tab-live", "upload-card", "webcam-card", "live-card",
     "camera", "cam-model", "cam-start", "cam-stop", "cam-model-on", "cam-status", "cam-stats",
-    "drop", "file", "upload-setup", "file-name", "model", "fps", "start", "cancel", "estimate", "progress", "progress-bar",
+    "drop", "file", "upload-setup", "file-name", "model", "fps", "start", "play-live", "cancel", "estimate", "progress", "progress-bar",
     "progress-text", "job", "find-jobs", "connect", "disconnect", "live-status", "error",
     "stage-wrap", "video", "overlay", "setup-banner", "setup-step", "setup-cancel", "turn-badge", "stage-replay", "popup",
     "replay-layer", "replay-canvas", "replay-close", "timeline", "conf", "conf-value", "download", "stats",
@@ -259,14 +259,31 @@ function onPointerUp() {
   } else finishSetup(state.pendingHoleBox, b);
 }
 
-function finishSetup(holeBox, teeBox) {
+/**
+ * Ball size on screen, used as the ruler. If the model hasn't looked at this frame yet (an
+ * uploaded video before Play live), check it once now.
+ */
+async function ballWidthNow() {
+  const known = medianBallWidth(currentDets(), state.minConfidence);
+  if (known || state.mode !== "upload") return known;
+  try {
+    const { image, scale } = grabVideo(el.video, 1280, 0.85);
+    const r = await detectFrame({ image, model: el.model.value, t: el.video.currentTime });
+    const dets = r.predictions.map((p) => ({ x: p.x / scale, y: p.y / scale, width: p.width / scale, height: p.height / scale, confidence: p.confidence }));
+    return medianBallWidth(dets, state.minConfidence);
+  } catch {
+    return null;
+  }
+}
+
+async function finishSetup(holeBox, teeBox) {
   const { w, h } = frameSize();
   const input = {
     frameWidth: w,
     frameHeight: h,
     holeBox,
     teeBox,
-    ballWidthPx: medianBallWidth(currentDets(), state.minConfidence),
+    ballWidthPx: await ballWidthNow(),
     // A ball that drops, is swallowed by a return, touches or bounces off the hole all count as made.
     holeType: "ramp",
   };
@@ -436,6 +453,8 @@ function pickFile(file) {
   if (state.url) URL.revokeObjectURL(state.url);
   state.file = file;
   state.url = URL.createObjectURL(file);
+  state.abort?.abort();
+  state.livePlay = null;
   state.samples = [];
   state.tracks = [];
   state.processed = false;
@@ -465,29 +484,75 @@ function updateEstimate() {
     (capped ? ` · only the first ${times.length} frames` : "");
 }
 
-async function runModel() {
+/**
+ * Play live: the video plays like a webcam feed while 30 frames a second are checked just ahead of
+ * it. If the model falls behind, playback pauses for a moment to let it catch up.
+ */
+function playLive() {
+  if (state.processing || !state.meta) return;
+  el.video.pause();
+  el.video.currentTime = 0;
+  state.livePlay = { gated: true };
+  if (state.game) {
+    state.game.runner.reset();
+    resetRound();
+  }
+  runModel({ live: true });
+}
+
+/** Time up to which every frame has been checked (Infinity once all are done). */
+function checkedUpTo() {
+  const s = state.samples.find((x) => x.dets === null && !x.error);
+  if (s) return s.t;
+  if (state.processing) return state.samples.length ? state.samples[state.samples.length - 1].t : 0;
+  return Infinity;
+}
+
+/** Keep playback just behind the model during Play live. */
+function gateLivePlay() {
+  const lp = state.livePlay;
+  if (!lp) return;
+  const v = el.video;
+  const ready = checkedUpTo();
+  if (!v.paused && v.currentTime > ready - 0.05) {
+    v.pause();
+    lp.gated = true;
+  } else if (lp.gated && v.paused && (ready === Infinity || ready - v.currentTime > 0.8)) {
+    lp.gated = false;
+    v.play().catch(() => {});
+  }
+  el.progressText.textContent =
+    ready === Infinity ? "Live · all frames checked" : lp.gated ? "Live · catching up…" : `Live · checking ${LIVE_FPS} frames/s`;
+}
+
+async function runModel({ live = false } = {}) {
   if (state.processing || !state.meta) return;
   showError("");
-  const { times, step } = plannedTimes(state.meta.duration, Number(el.fps.value));
+  if (!live) state.livePlay = null;
+  const { times, step } = live ? { times: [], step: 1 / LIVE_FPS } : plannedTimes(state.meta.duration, Number(el.fps.value));
   state.step = step;
   state.model = el.model.value;
   state.samples = times.map((t) => ({ t, dets: null, error: null }));
   state.tracks = [];
   state.processing = true;
-  state.processed = false;
+  // Play live feeds the game as frames come back, so treat the video as processed from the start.
+  state.processed = live;
   state.abort = new AbortController();
   el.start.disabled = true;
+  el.playLive.disabled = true;
   el.cancel.hidden = false;
   el.progress.hidden = false;
   el.download.hidden = true;
-  const res = await processVideo({
+  const run = live ? streamVideo : processVideo;
+  const res = await run({
     url: state.url,
     samples: state.samples,
     model: state.model,
     signal: state.abort.signal,
+    getPlayhead: () => el.video.currentTime,
     onProgress: (done, total) => {
       el.progressBar.style.width = `${(done / total) * 100}%`;
-      el.progressText.textContent = done === total ? `Done · ${total} frames checked` : `Checking frames… ${done} / ${total}`;
+      if (!live) el.progressText.textContent = done === total ? `Done · ${total} frames checked` : `Checking frames… ${done} / ${total}`;
       if (done % 10 === 0) renderStats();
     },
   });
@@ -496,10 +561,21 @@ async function runModel() {
   state.apiMs = res.apiMs;
   state.errors = res.errors;
   el.start.disabled = false;
+  el.playLive.disabled = false;
   el.cancel.hidden = true;
   el.download.hidden = !state.processed;
   retrack();
   renderStats();
+  if (live) {
+    // Keep the round that was played live; just finish playback.
+    if (state.livePlay?.gated && el.video.paused) el.video.play().catch(() => {});
+    state.livePlay = null;
+    el.progressBar.style.width = "100%";
+    el.progressText.textContent = `Done · ${state.samples.length} frames checked live`;
+    if (res.fatal) showError(res.fatal.message);
+    else if (res.errors) showError(`${res.errors} frame(s) couldn't be checked and were skipped.`);
+    return;
+  }
   if (state.game) {
     state.game.runner.reset();
     resetRound();
@@ -693,6 +769,7 @@ function frame() {
   if (el.stageWrap.hidden) return;
   const video = el.video;
 
+  if (state.mode === "upload") gateLivePlay();
   if (state.mode === "upload" && state.game && state.processed) {
     state.game.runner.replayTo(state.samples, video.currentTime);
     updateRound();
@@ -749,7 +826,8 @@ el.drop.addEventListener("drop", (e) => {
   pickFile(e.dataTransfer?.files?.[0]);
 });
 el.fps.addEventListener("change", updateEstimate);
-el.start.addEventListener("click", runModel);
+el.start.addEventListener("click", () => runModel());
+el.playLive.addEventListener("click", playLive);
 el.cancel.addEventListener("click", () => state.abort?.abort());
 el.download.addEventListener("click", downloadJson);
 el.findJobs.addEventListener("click", findJobs);

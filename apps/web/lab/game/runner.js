@@ -62,7 +62,10 @@ export class GameRunner {
     for (const s of samples) {
       if (s.t <= this.lastT) continue;
       if (s.t > t) break;
-      if (!s.dets) continue;
+      if (!s.dets) {
+        if (!s.error) break; // still waiting for this frame's result: don't skip past it
+        continue;
+      }
       events.push(...this.push(s.t, s.dets));
     }
     return events;
