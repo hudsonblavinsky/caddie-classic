@@ -15,7 +15,8 @@ import { listCameras, WebcamSource } from "./sources/webcam.js";
 import { buildTracks, nearestSampleIndex, summarize } from "./tracker.js";
 import { FrameBuffer } from "./ui/framebuffer.js";
 import { renderScorecard, showMessage, showPuttPopup, showWinnerPopup } from "./ui/scorecard.js";
-import { clientToVideo, drawGame, drawRawDets, drawSetupMarks, prepareCanvas } from "./ui/stage.js";
+import { clientToVideo, drawGame, drawRawDets, drawSetupMarks, drawSurface, prepareCanvas } from "./ui/stage.js";
+import { buildSurfaceMap, stimpText } from "./game/surface.js";
 
 const $ = (id) => document.getElementById(id);
 const el = Object.fromEntries(
@@ -27,7 +28,7 @@ const el = Object.fromEntries(
     "stage-wrap", "video", "overlay", "setup-banner", "setup-step", "setup-cancel", "turn-badge", "stage-replay", "popup",
     "replay-layer", "replay-canvas", "replay-close", "timeline", "conf", "conf-value", "download", "stats",
     "scorecard", "redo", "count-holed", "replay", "new-round", "p1", "p2",
-    "setup-status", "setup-start", "setup-clear", "learn-on", "learn-count",
+    "setup-status", "setup-start", "setup-clear", "learn-on", "learn-count", "surface-on", "surface-clear", "surface-status",
   ].map((id) => [id.replace(/-(\w)/g, (_, c) => c.toUpperCase()), $(id)]),
 );
 
@@ -75,6 +76,8 @@ const state = {
   seenResults: 0,
   lastPutt: null,
   replay: null,
+  // estimated surface heat map, built from every putt since setup (or since "Clear map")
+  surface: { on: true, runner: null, from: 0, key: "", map: null },
 };
 
 const frameBuffer = new FrameBuffer({ seconds: 12, fps: 8, width: 640 });
@@ -195,6 +198,7 @@ function updateSetupStatus(msg) {
         ? "Ready ✓ Distances use the golf ball as the ruler."
         : "Ready ✓ No ball was in view during setup, so distances use the hole's size. Set up again with a ball on the mat for better numbers.";
   else el.setupStatus.textContent = "Not set up yet. Drag a box around the hole, then around the tee.";
+  updateSurfaceStatus();
 }
 
 /** Detections right now, to measure how big a ball looks (the ruler). */
@@ -763,6 +767,34 @@ function disconnectLive() {
   setStatus(el.liveStatus, "Not connected");
 }
 
+// ---------- surface heat map ----------
+/** The heat map for the current game, rebuilt only when new putts have finished. */
+function currentSurface() {
+  const sf = state.surface;
+  const runner = state.game?.runner;
+  if (!runner) return null;
+  if (sf.runner !== runner) Object.assign(sf, { runner, from: 0, key: "" });
+  const res = runner.results;
+  if (sf.from > res.length) sf.from = 0; // the runner was reset (scrubbing back, new video)
+  const key = `${sf.from}:${res.length}`;
+  if (key !== sf.key) {
+    sf.key = key;
+    sf.map = buildSurfaceMap(res.slice(sf.from), state.game.setup.hole);
+    updateSurfaceStatus();
+  }
+  return sf.map;
+}
+
+function updateSurfaceStatus() {
+  const m = state.surface.map;
+  if (!state.game) el.surfaceStatus.textContent = "Set up the hole and tee first.";
+  else if (!m || !m.cells.length) el.surfaceStatus.textContent = "No putts measured yet. The map fills in as balls roll.";
+  else {
+    const f = stimpText;
+    el.surfaceStatus.textContent = `${m.putts} putt${m.putts === 1 ? "" : "s"} measured. Average Stimp ≈ ${f(m.medianDecel)} (fastest patches ≈ ${f(m.fastDecel)}, slowest ≈ ${f(m.slowDecel)}).`;
+  }
+}
+
 // ---------- render loop ----------
 function frame() {
   requestAnimationFrame(frame);
@@ -780,6 +812,8 @@ function frame() {
     drawSetupMarks(ctx, video, { box: state.setupBox, hole: state.pendingHoleBox });
   } else if (state.game) {
     const ctx = prepareCanvas(el.overlay, video);
+    const surface = currentSurface();
+    if (state.surface.on) drawSurface(ctx, video, state.game.setup, surface);
     drawGame(ctx, video, state.game.setup, state.game.runner.snapshot, lastPuttLabel());
   } else if (state.mode === "upload") {
     drawOverlay(el.overlay, video, { samples: state.samples, tracks: state.tracks, step: state.step, minConfidence: state.minConfidence, trailS: 1.5, showLabels: true });
@@ -864,6 +898,18 @@ el.setupClear.addEventListener("click", () => {
   resetRound();
 });
 el.replay.addEventListener("click", replayLast);
+el.surfaceOn.checked = store.get("robogolf-surface-on") ?? true;
+state.surface.on = el.surfaceOn.checked;
+el.surfaceOn.addEventListener("change", () => {
+  state.surface.on = el.surfaceOn.checked;
+  store.set("robogolf-surface-on", state.surface.on);
+});
+el.surfaceClear.addEventListener("click", () => {
+  state.surface.from = state.game?.runner.results.length ?? 0;
+  state.surface.key = "";
+  currentSurface();
+  updateSurfaceStatus();
+});
 el.stageReplay.addEventListener("click", replayLast);
 el.replayClose.addEventListener("click", () => {
   state.replay?.stop();

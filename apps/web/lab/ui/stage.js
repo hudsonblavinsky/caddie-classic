@@ -1,6 +1,7 @@
 // Mapping between source-video pixels and the on-screen video, and the game overlay drawing.
 import { matToPx } from "../core/index.js";
 import { feetInches, feetPerSecond } from "../game/units.js";
+import { stimpText } from "../game/surface.js";
 
 /** Where the video is drawn inside its element (object-fit: contain), in CSS pixels. */
 export function contentRect(video) {
@@ -206,4 +207,97 @@ export function drawSetupMarks(ctx, video, { click = null, box = null, hole = nu
     ctx.arc(q.x, q.y, 7, 0, Math.PI * 2);
     ctx.fill();
   }
+}
+
+/** Fast surface = hot (red), slow = cool (blue). t = 0 fastest .. 1 slowest. */
+const surfaceHue = (t) => 8 + 212 * Math.max(0, Math.min(1, t));
+
+/**
+ * Estimated surface heat map under the game overlay: one tile per grid cell the balls rolled over,
+ * coloured by how quickly the ball slowed there, plus small arrows where balls drifted sideways.
+ * @param {ReturnType<import("../game/surface.js").buildSurfaceMap>} map
+ */
+export function drawSurface(ctx, video, setup, map) {
+  if (!map || !map.cells.length) return;
+  const { s, ox, oy, w, h } = contentRect(video);
+  const fromMat = (p) => {
+    const q = matToPx(setup.calibration, p);
+    return { x: ox + q.x * s, y: oy + q.y * s };
+  };
+  // Colour scale: the map's own fast..slow range, but never narrower than ±12% of the median,
+  // so an even surface reads as even instead of exaggerating noise.
+  const mid = map.medianDecel;
+  let lo = Math.min(map.fastDecel, mid * 0.88);
+  let hi = Math.max(map.slowDecel, mid * 1.12);
+  const tOf = (d) => (d - lo) / (hi - lo || 1);
+
+  ctx.save();
+  for (const c of map.cells) {
+    const a = fromMat({ x: c.x0, y: c.y0 });
+    const b = fromMat({ x: c.x1, y: c.y0 });
+    const d = fromMat({ x: c.x1, y: c.y1 });
+    const e = fromMat({ x: c.x0, y: c.y1 });
+    const alpha = 0.16 + 0.32 * Math.min(1, c.weight / 4);
+    ctx.fillStyle = `hsla(${surfaceHue(tOf(c.decel))}, 90%, 55%, ${alpha})`;
+    ctx.beginPath();
+    ctx.moveTo(a.x, a.y);
+    ctx.lineTo(b.x, b.y);
+    ctx.lineTo(d.x, d.y);
+    ctx.lineTo(e.x, e.y);
+    ctx.closePath();
+    ctx.fill();
+  }
+  // Drift arrows on a sparser grid (every other cell), only where there's enough evidence.
+  ctx.strokeStyle = "rgba(255,255,255,0.8)";
+  ctx.fillStyle = "rgba(255,255,255,0.8)";
+  ctx.lineWidth = 1.5;
+  for (const c of map.cells) {
+    const i = Math.round(c.x0 / map.cellIn);
+    const j = Math.round(c.y0 / map.cellIn);
+    if ((i & 1) || (j & 1) || c.weight < 3) continue;
+    const mag = Math.hypot(c.drift.x, c.drift.y);
+    if (mag < 3) continue;
+    const len = Math.min(1.6, mag / 8) * map.cellIn; // inches on the mat
+    const cx = (c.x0 + c.x1) / 2;
+    const cy = (c.y0 + c.y1) / 2;
+    const p0 = fromMat({ x: cx, y: cy });
+    const p1 = fromMat({ x: cx + (c.drift.x / mag) * len, y: cy + (c.drift.y / mag) * len });
+    const ang = Math.atan2(p1.y - p0.y, p1.x - p0.x);
+    ctx.beginPath();
+    ctx.moveTo(p0.x, p0.y);
+    ctx.lineTo(p1.x, p1.y);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(p1.x, p1.y);
+    ctx.lineTo(p1.x - 6 * Math.cos(ang - 0.5), p1.y - 6 * Math.sin(ang - 0.5));
+    ctx.lineTo(p1.x - 6 * Math.cos(ang + 0.5), p1.y - 6 * Math.sin(ang + 0.5));
+    ctx.closePath();
+    ctx.fill();
+  }
+
+  // Legend, bottom-left of the picture.
+  const lx = ox + 12;
+  const ly = Math.min(h, oy + video.videoHeight * s) - 14;
+  const barW = 150;
+  const fmt = stimpText;
+  const title = `Surface (est.) · Stimp ≈ ${fmt(mid)} · ${map.putts} putt${map.putts === 1 ? "" : "s"}`;
+  ctx.font = "700 12px system-ui, sans-serif";
+  const boxW = Math.max(barW, ctx.measureText(title).width) + 20;
+  ctx.fillStyle = "rgba(0,0,0,0.7)";
+  ctx.beginPath();
+  ctx.roundRect(lx, ly - 52, boxW, 52, 7);
+  ctx.fill();
+  ctx.fillStyle = "#fff";
+  ctx.fillText(title, lx + 10, ly - 34);
+  const grad = ctx.createLinearGradient(lx + 10, 0, lx + 10 + barW, 0);
+  for (let k = 0; k <= 4; k++) grad.addColorStop(k / 4, `hsl(${surfaceHue(k / 4)}, 90%, 55%)`);
+  ctx.fillStyle = grad;
+  ctx.fillRect(lx + 10, ly - 26, barW, 8);
+  ctx.font = "600 11px system-ui, sans-serif";
+  ctx.fillStyle = "rgba(255,255,255,0.85)";
+  ctx.fillText(`fast ${fmt(lo)}`, lx + 10, ly - 7);
+  ctx.textAlign = "right";
+  ctx.fillText(`${fmt(hi)} slow`, lx + 10 + barW, ly - 7);
+  ctx.textAlign = "start";
+  ctx.restore();
 }

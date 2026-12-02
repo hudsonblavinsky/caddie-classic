@@ -140,6 +140,16 @@
         </div>
 
         <div class="card">
+          <h2>Surface heat map</h2>
+          <label class="check"><input id="surface-on" type="checkbox" checked /> Show estimated surface speed on the video</label>
+          <p id="surface-status" class="hint">Set up the hole and tee first.</p>
+          <div class="buttons">
+            <button id="surface-clear" type="button">Clear map</button>
+          </div>
+          <p class="hint">Estimated from how quickly each putt slows down as it rolls over each patch of the mat. Hot (red) = fast, the ball keeps rolling; cool (blue) = slow. Arrows show where balls drifted sideways (tilt or grain). Clear it after moving the camera or the mat.</p>
+        </div>
+
+        <div class="card">
           <h2>Auto-learning</h2>
           <label class="check"><input id="learn-on" type="checkbox" checked /> Send frames where the model lost the ball to Roboflow</label>
           <p class="hint"><span id="learn-count">0</span> sent this session. Review them in Roboflow → Vision Events → "Caddie Classic - hard frames", then add them to the dataset to retrain the ball model.</p>
